@@ -15,6 +15,7 @@ import {
   ItemState,
   LogFieldDef,
   LogFieldValue,
+  LoggedStepOutcome,
   Meal,
   Milestone,
   MilestoneStatus,
@@ -353,6 +354,7 @@ export const QUICK_LOG_SPECS: QuickLogSpec[] = [
         { value: "vaccine", label: "Vaccine" },
         { value: "medication", label: "Medication" },
         { value: "grooming", label: "Grooming" },
+        { value: "symptom", label: "Symptom / illness" },
       ],
     },
     fields: [
@@ -362,6 +364,40 @@ export const QUICK_LOG_SPECS: QuickLogSpec[] = [
       { name: "Dose", label: "Dose", input: "text", showWhen: { field: "Type", values: ["medication"] } },
       { name: "Next due", label: "Next due date", input: "date", showWhen: { field: "Type", values: ["vaccine", "medication"] } },
       { name: "Cost", label: "Cost", input: "number", unit: "$", showWhen: { field: "Type", values: ["vet", "vaccine", "medication", "grooming"] } },
+      {
+        name: "Symptom",
+        label: "What's going on?",
+        input: "choice",
+        showWhen: { field: "Type", values: ["symptom"] },
+        options: [
+          { value: "vomiting", label: "Vomiting" },
+          { value: "diarrhea", label: "Diarrhea" },
+          { value: "lethargy", label: "Lethargy" },
+          { value: "not-eating", label: "Not eating / appetite loss" },
+          { value: "limping", label: "Limping" },
+          { value: "coughing-sneezing", label: "Coughing / sneezing" },
+          { value: "itching-scratching", label: "Itching / scratching" },
+          { value: "other", label: "Other (see notes)" },
+        ],
+      },
+      {
+        name: "Severity",
+        label: "How bad?",
+        input: "choice",
+        showWhen: { field: "Type", values: ["symptom"] },
+        options: [
+          { value: "mild", label: "Mild — watching it" },
+          { value: "moderate", label: "Moderate — concerning" },
+          { value: "severe", label: "Severe — call the vet" },
+        ],
+      },
+      {
+        name: "Times today",
+        label: "How many times today?",
+        input: "number",
+        showWhen: { field: "Type", values: ["symptom"] },
+        presets: [1, 2, 3],
+      },
     ],
     ratingLabel: "",
     notesPlaceholder: "Symptoms, what the vet said, anything worth remembering…",
@@ -1077,14 +1113,14 @@ export function nextTrainingFocus(milestones: Milestone[], dogId: string): Train
     if (milestone.dogIds.length > 0 && !milestone.dogIds.includes(dogId)) return false;
     if (isMilestoneComplete(milestone, dogId)) return false;
     if (milestoneStatusFor(milestone, milestones, dogId) === "locked") return false;
-    return milestone.steps.some((step) => stepSessions(step, dogId) < step.sessionsRequired);
+    return milestone.steps.some((step) => !stepGatePassed(step, dogId));
   });
   if (candidates.length === 0) return null;
 
   // The sort's "in-progress" bucket already puts underway milestones first, so this
   // needs no momentum pre-filter of its own.
   const pick = sortMilestonesForDog(candidates, milestones, dogId, "next-up")[0];
-  const step = pick.steps.find((entry) => stepSessions(entry, dogId) < entry.sessionsRequired);
+  const step = pick.steps.find((entry) => !stepGatePassed(entry, dogId));
   if (!step) return null;
 
   return {
@@ -1221,61 +1257,89 @@ export function stepSessions(step: MilestoneStep, dogId: string): number {
   return step.sessionsByDog[dogId] ?? 0;
 }
 
-export type StepTrend = "improving" | "steady" | "declining" | "insufficient-data";
+/** The real completion signal for a step (2026-08-09) — has a trainer explicitly
+ * confirmed this dog met the step's `successCriteria`? A session scoring well isn't
+ * the same question, which is why this reads `gatePassedByDog`, not `rating`.
+ *
+ * Falls back to the old count-based rule (`sessionsByDog >= sessionsRequired`) only
+ * when no explicit judgment has ever been logged for this dog — so a step that was
+ * already "done" before this field existed doesn't look regressed on day one. Once
+ * any explicit judgment exists for a dog, it's authoritative from then on, including
+ * a "not yet" lower than what the count alone would have said: a step can regress
+ * from passed back to not-passed the same way it can be judged passed in the first
+ * place, which a monotonic count could never express. */
+export function stepGatePassed(step: MilestoneStep, dogId: string): boolean {
+  const explicit = step.gatePassedByDog?.[dogId];
+  if (explicit !== undefined) return explicit;
+  return stepSessions(step, dogId) >= step.sessionsRequired;
+}
 
-export type StepTrendInfo = {
-  trend: StepTrend;
-  /** Average rating (1-5) over the most recent reps, rounded to one decimal. Null
-   * when there isn't enough history yet to say anything. */
-  recentAverage: number | null;
-  repsLogged: number;
+export type StepPracticeStats = {
+  timesPracticed: number;
+  latestRating: number | null;
+  averageRating: number | null;
 };
 
-const STEP_TREND_SAMPLE_SIZE = 3;
-const STEP_TREND_MIN_REPS = 4;
-const STEP_TREND_READY_THRESHOLD = 4;
-
-/** Rating trend for one milestone step, read from the actual Quick log history rather
- * than the raw session count `sessionsRequired` gates on — "3 sessions" says nothing
- * about whether those went well, steadily, or got worse, and a count that's too low
- * for the skill looks identical to one that's plenty. Compares the average of the most
- * recent reps against the reps before them; reports "insufficient-data" under a
- * handful of logged reps rather than guessing off one or two points.
- *
- * Deliberately advisory only — nothing here auto-advances or auto-blocks a step. Same
- * pattern as per-row checklist scoring elsewhere in this app: the point is to make a
- * bad rep visible to a person, not to let the app decide for them. */
-export function stepProgressTrend(logs: ItemLog[], milestoneId: string, stepTitle: string, dogId: string): StepTrendInfo {
+/** What the practice tile on a step shows — times practiced, most recent score,
+ * average score — now that a fixed "N/M sessions" dot doesn't mean "done" any more.
+ * `timesPracticed` reads the same counter `stepSessions` does; the ratings are read
+ * from the actual logged history since the step itself doesn't store them. */
+export function stepPracticeStats(logs: ItemLog[], milestoneId: string, step: MilestoneStep, dogId: string): StepPracticeStats {
   const reps = logs
     .filter((log) => log.milestoneId === milestoneId)
-    .filter((log) => (log.advancedStepTitles ?? []).includes(stepTitle))
+    .filter((log) => (log.advancedStepTitles ?? []).includes(step.title))
     .filter((log) => log.dogIds.includes(dogId))
     .filter((log) => typeof log.rating === "number")
     .sort((a, b) => (a.happenedAt ?? a.loggedAt).localeCompare(b.happenedAt ?? b.loggedAt));
-
-  if (reps.length < STEP_TREND_MIN_REPS) {
-    return { trend: "insufficient-data", recentAverage: null, repsLogged: reps.length };
-  }
-
-  const recent = reps.slice(-STEP_TREND_SAMPLE_SIZE);
-  const prior = reps.slice(0, -STEP_TREND_SAMPLE_SIZE);
-  const average = (entries: ItemLog[]) => entries.reduce((sum, log) => sum + (log.rating ?? 0), 0) / entries.length;
-  const recentAverage = average(recent);
-  const delta = recentAverage - average(prior);
-  const trend: StepTrend = delta >= 0.5 ? "improving" : delta <= -0.5 ? "declining" : "steady";
-  return { trend, recentAverage: Math.round(recentAverage * 10) / 10, repsLogged: reps.length };
+  return {
+    timesPracticed: stepSessions(step, dogId),
+    latestRating: reps.length > 0 ? (reps[reps.length - 1].rating ?? null) : null,
+    averageRating:
+      reps.length > 0 ? Math.round((reps.reduce((sum, log) => sum + (log.rating ?? 0), 0) / reps.length) * 10) / 10 : null,
+  };
 }
 
-/** Plain-language readiness note for a step, or null when there's nothing worth
- * saying yet (count not met, or not enough rated reps to have an opinion). Doesn't
- * replace the sessions-required count — sits next to it as a second, independent
- * signal Andrew/Bree can weigh however they want. */
-export function stepReadinessNote(sessionsMet: boolean, trendInfo: StepTrendInfo): string | null {
-  if (!sessionsMet || trendInfo.trend === "insufficient-data" || trendInfo.recentAverage === null) return null;
-  if (trendInfo.trend === "declining" || trendInfo.recentAverage < STEP_TREND_READY_THRESHOLD) {
-    return `Hit the count, but recent scores are ${trendInfo.trend === "declining" ? "slipping" : "still low"} (avg ${trendInfo.recentAverage}/5)`;
-  }
-  return `Ready — recent scores ${trendInfo.trend === "improving" ? "improving" : "holding steady"} (avg ${trendInfo.recentAverage}/5)`;
+/** Each tagged dog's current gate value for a step, shaped the way
+ * `LoggedStepOutcome.previousGatePassedByDog` expects it — `null` (not `false`)
+ * when there's no explicit judgment yet, so a later rollback can tell "was never
+ * set" apart from "was explicitly false." Snapshot before applying a new judgment,
+ * store it on the log, never recompute it after the fact. */
+export function snapshotGatePassedByDog(step: MilestoneStep, dogIds: string[]): Record<string, boolean | null> {
+  const snapshot: Record<string, boolean | null> = {};
+  dogIds.forEach((dogId) => {
+    snapshot[dogId] = step.gatePassedByDog?.[dogId] ?? null;
+  });
+  return snapshot;
+}
+
+/** Applies — or, `reverse`, undoes — a Quick log's trainer judgments onto a
+ * milestone's steps. Forward: sets each judged step's gate to met/not-met for every
+ * tagged dog. Reverse: restores each dog's exact prior value from the log's own
+ * snapshot, deleting the key entirely when the snapshot says `null` rather than
+ * leaving a stray `false` that would silently override the count-based fallback for
+ * a dog that was never actually judged before this log. */
+export function applyStepOutcomes(
+  steps: MilestoneStep[],
+  outcomes: LoggedStepOutcome[],
+  dogIds: string[],
+  reverse: boolean,
+): MilestoneStep[] {
+  const byTitle = new Map(outcomes.map((entry) => [entry.title, entry]));
+  return steps.map((step) => {
+    const entry = byTitle.get(step.title);
+    if (!entry) return step;
+    const gatePassedByDog = { ...step.gatePassedByDog };
+    dogIds.forEach((dogId) => {
+      if (reverse) {
+        const previous = entry.previousGatePassedByDog[dogId] ?? null;
+        if (previous === null) delete gatePassedByDog[dogId];
+        else gatePassedByDog[dogId] = previous;
+      } else {
+        gatePassedByDog[dogId] = entry.outcome === "met";
+      }
+    });
+    return { ...step, gatePassedByDog };
+  });
 }
 
 /** The dogs a milestone actually tracks. An empty `dogIds` means household-wide, in
@@ -1306,14 +1370,19 @@ export function adjustStepSessions(
   });
 }
 
+/** Share of a milestone's steps that have actually passed their gate for this dog
+ * (2026-08-09) — not a blend of partial session credit any more. A step is either
+ * confirmed met or it isn't; "2 of 5 sessions logged" doesn't move this number the
+ * way it used to, since logging alone was never the same question as advancing. */
 export function milestoneProgress(milestone: Milestone, dogId: string) {
-  const total = milestone.steps.reduce((sum, step) => sum + step.sessionsRequired, 0);
-  const done = milestone.steps.reduce((sum, step) => sum + Math.min(stepSessions(step, dogId), step.sessionsRequired), 0);
-  return total === 0 ? 0 : pct(done, total);
+  const total = milestone.steps.length;
+  if (total === 0) return 0;
+  const passed = milestone.steps.filter((step) => stepGatePassed(step, dogId)).length;
+  return pct(passed, total);
 }
 
 export function isMilestoneComplete(milestone: Milestone, dogId: string) {
-  return milestone.steps.every((step) => stepSessions(step, dogId) >= step.sessionsRequired);
+  return milestone.steps.every((step) => stepGatePassed(step, dogId));
 }
 
 /** Complete for every dog it covers — what the stored `status` field means. */

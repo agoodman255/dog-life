@@ -226,6 +226,7 @@ export const itemLog = {
       rating: row.rating ?? undefined,
       milestoneId: row.milestone_id ?? undefined,
       advancedStepTitles: row.advanced_step_titles ?? undefined,
+      stepOutcomes: row.step_outcomes ?? undefined,
       processedAt: row.processed_at ?? undefined,
     };
   },
@@ -245,6 +246,7 @@ export const itemLog = {
       rating: entry.rating ?? null,
       milestone_id: entry.milestoneId ?? null,
       advanced_step_titles: entry.advancedStepTitles ?? [],
+      step_outcomes: entry.stepOutcomes ?? null,
       processed_at: entry.processedAt ?? null,
     };
   },
