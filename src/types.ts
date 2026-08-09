@@ -148,7 +148,7 @@ export type LogFieldValue = {
  * see `CATEGORY_QUICK_LOG_KIND` in `utils.ts` for exactly which, and why some map to
  * more than one kind. `health` covers weight/vet/vaccine/medication/grooming — one
  * structured spec instead of each item inventing its own free-text log fields. */
-export type QuickLogKind = "potty" | "play" | "training" | "food" | "water" | "health";
+export type QuickLogKind = "potty" | "play" | "training" | "food" | "water" | "health" | "nap";
 
 /** One timestamped log. Usually against an item (weight over time, symptoms across
  * days) but a Quick log has no item behind it — it's recorded against the dog(s)
@@ -575,6 +575,18 @@ export type NotificationItem = {
   detail: string;
   date: string;
   severity: "info" | "warning" | "critical";
+  /** What clicking this notification resolves to. At most one of the two is set,
+   * matching which `kind` produced it — an Item opens straight into its detail/
+   * management modal (overdue-task, upcoming-health, coverage-needed); a Milestone
+   * jumps to it on the Milestones page (milestone-unlocked). Without these the
+   * notification was just something to read, never something to act on. */
+  itemId?: string;
+  /** The occurrence date `ItemDetailModal` needs alongside `itemId` — today for an
+   * overdue task, the record's own date for upcoming health, the specific occurrence
+   * date for a coverage gap (the event can recur, so this is which day, not just
+   * which event). */
+  occurrenceDate?: string;
+  milestoneId?: string;
 };
 
 export type FeedbackType = "quick-fix" | "feature" | "comment" | "question";

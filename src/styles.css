@@ -582,6 +582,23 @@ main {
   font-size: 0.9rem;
 }
 
+/* Readiness note (stepProgressTrend): a second, advisory signal next to the raw
+   session count — green-ish "ready" reads as an extension of the done dot, amber
+   "caution" flags a count that's met but scores that are flat/declining. Never a hard
+   block, just a color difference. */
+.step-readiness-note {
+  color: var(--teal);
+  font-weight: 600;
+}
+
+.step-readiness-note.caution {
+  color: var(--gold);
+}
+
+.milestone-dependents {
+  color: var(--muted);
+}
+
 .dot {
   width: 12px;
   height: 12px;
@@ -2154,6 +2171,38 @@ textarea:focus-visible,
   margin: 16px 0;
 }
 
+/* Sleep block in the Daily Log History panel — its own metric grid plus a per-day
+   strip of DayTimeline bars, visually set apart from the potty/food/water sections
+   above it with a top divider. */
+.daily-log-sleep {
+  margin-top: 18px;
+  padding-top: 18px;
+  border-top: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.day-timeline-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 320px;
+  overflow-y: auto;
+}
+
+.day-timeline-row {
+  display: grid;
+  grid-template-columns: 72px 1fr;
+  align-items: center;
+  gap: 10px;
+}
+
+.day-timeline-row svg {
+  width: 100%;
+  height: auto;
+}
+
 .notification-wrap {
   position: relative;
 }
@@ -2207,6 +2256,24 @@ textarea:focus-visible,
 
 .notification.critical {
   background: #f5d0c4;
+}
+
+/* Most notifications resolve to something — clicking opens the item straight into
+   its detail/management modal, or jumps to the milestone that unlocked, instead of
+   leaving it as read-only text you have to go hunt the source down for. */
+.notification.is-clickable {
+  cursor: pointer;
+  transition: filter 0.1s ease;
+}
+
+.notification.is-clickable:hover,
+.notification.is-clickable:focus-visible {
+  filter: brightness(0.96);
+}
+
+:root[data-theme="dark"] .notification.is-clickable:hover,
+:root[data-theme="dark"] .notification.is-clickable:focus-visible {
+  filter: brightness(1.15);
 }
 
 .modal-backdrop {
@@ -3015,11 +3082,27 @@ textarea:focus-visible,
   margin: 0;
 }
 
-/* Kind picker. Icon over label so five options still fit a phone without wrapping
-   into a scrollable row. */
+/* One extra training type logged in the same session — same visual treatment as
+   .quick-log-per-dog (dashed border, grouped fields) so it reads as its own block
+   rather than a continuation of the primary training entry above it. */
+.quick-log-additional-training {
+  display: grid;
+  gap: 10px;
+  padding: 10px;
+  border: 1px dashed var(--line);
+  border-radius: 10px;
+}
+
+.quick-log-additional-training > .row > .eyebrow {
+  margin: 0;
+}
+
+/* Kind picker. Icon over label, wrapped 4-per-row so it stays legible on a phone
+   regardless of how many kinds exist (7 as of the "nap" kind — a 6-wide row would
+   leave one lonely button on its own line). */
 .quick-log-kinds {
   display: grid;
-  grid-template-columns: repeat(6, 1fr);
+  grid-template-columns: repeat(4, 1fr);
   gap: 6px;
 }
 
@@ -3223,6 +3306,18 @@ textarea:focus-visible,
   gap: 8px;
   max-height: 60vh;
   overflow-y: auto;
+}
+
+/* Narrower than the page's usual 4-wide metric grid — this sits inside a modal, and
+   labels like "Naps completed today" need the room 2 columns gives them. */
+.quick-log-history-stats {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  margin-bottom: 4px;
+}
+
+.quick-log-history-more-link {
+  justify-self: center;
+  margin-top: 4px;
 }
 
 .quick-log-feed {

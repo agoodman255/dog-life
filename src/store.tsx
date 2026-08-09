@@ -40,6 +40,7 @@ import {
   Milestone,
   Person,
   ProductFeedback,
+  QuickLogDogResult,
   QuickLogInput,
   QuickLogResult,
   RecipeIngredient,
@@ -951,19 +952,26 @@ function useDataStore() {
     return advanceMilestoneAndReport(milestones.items, milestone, entry.completedStepTitles, entry.dogIds);
   }
 
-  /** Same submission as addQuickLog, but for the Quick log form's "these differ per
-   * dog" toggle: each dog gets its own row with its own values/rating/notes instead
-   * of one row shared across all of them. All the new rows are evaluated against the
-   * shared occurrence slot in one satisfyOccurrence call — calling addQuickLog once
-   * per dog instead would have each call read `itemLogs.items` before the previous
-   * one's insert had flushed, so a later dog's log could never see an earlier one's
-   * claim and the slot would never close on its own.
+  /** Same submission as addQuickLog, but for grouped entries that write more than one
+   * row from a single form submission — the Quick log form's "these differ per dog"
+   * toggle (each dog gets its own row with its own values/rating/notes instead of one
+   * shared row), and multi-select training logging (several distinct training types
+   * ticked off in one session, each its own row). All the new rows are evaluated
+   * against the shared occurrence slot in one satisfyOccurrence call — calling
+   * addQuickLog once per entry instead would have each call read `itemLogs.items`
+   * before the previous one's insert had flushed, so a later entry's log could never
+   * see an earlier one's claim and the slot would never close on its own.
    *
-   * Milestone progress is evaluated once across the whole group (union of every
-   * entry's dogIds) rather than per entry: the form keeps the milestone and ticked
-   * steps shared when splitting per dog — only rating and notes differ — so this
-   * mirrors the existing single-entry multi-dog path instead of risking
-   * double-counted sessions from separate sequential calls. */
+   * Milestone progress is grouped by `milestoneId` and evaluated once per distinct
+   * milestone in the group, across the union of that milestone's own entries' dogIds.
+   * The per-dog-split case (one milestone, several dogs, each their own row) still
+   * lands as a single advance exactly as before — it's the milestoneId=1 case of the
+   * general grouping. Distinct milestones (multi-select training) are processed in
+   * submission order, threading a locally-rebuilt milestone list forward between
+   * them: `milestones.items` itself won't reflect an `.update()` until the next
+   * render, so without this a second milestone in the group would compute "unlocked"
+   * against a stale pre-group snapshot — same reason `editQuickLog` below rebuilds
+   * its own baseline rather than re-reading the store mid-call. */
   async function addQuickLogGroup(entries: QuickLogInput[]): Promise<QuickLogResult | null> {
     const [first] = entries;
     if (!first) return null;
@@ -993,8 +1001,28 @@ function useDataStore() {
         ),
     );
 
-    const milestone = first.milestoneId ? milestones.items.find((item) => item.id === first.milestoneId) : undefined;
-    return advanceMilestoneAndReport(milestones.items, milestone, first.completedStepTitles, entries.flatMap((entry) => entry.dogIds));
+    const order: (string | undefined)[] = [];
+    const byMilestone = new Map<string | undefined, QuickLogInput[]>();
+    entries.forEach((entry) => {
+      if (!byMilestone.has(entry.milestoneId)) order.push(entry.milestoneId);
+      byMilestone.set(entry.milestoneId, [...(byMilestone.get(entry.milestoneId) ?? []), entry]);
+    });
+
+    let baseline = milestones.items;
+    const perDog: QuickLogDogResult[] = [];
+    for (const milestoneId of order) {
+      const group = byMilestone.get(milestoneId)!;
+      const targetMilestone = milestoneId ? baseline.find((item) => item.id === milestoneId) : undefined;
+      const dogIds = group.flatMap((entry) => entry.dogIds);
+      const completedStepTitles = group[0].completedStepTitles;
+      const result = await advanceMilestoneAndReport(baseline, targetMilestone, completedStepTitles, dogIds);
+      perDog.push(...result.perDog);
+      if (targetMilestone && completedStepTitles.length > 0 && dogIds.length > 0) {
+        const nextMilestone: Milestone = { ...targetMilestone, steps: adjustStepSessions(targetMilestone.steps, completedStepTitles, dogIds, 1) };
+        baseline = baseline.map((item) => (item.id === nextMilestone.id ? nextMilestone : item));
+      }
+    }
+    return { perDog };
   }
 
   /** Edit a Quick log in place: correct the rating, notes, dogs, or which steps got

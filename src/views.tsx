@@ -23,10 +23,11 @@ import {
   Trash2,
   Type as TypeIcon,
 } from "lucide-react";
-import { FormEvent, TouchEvent as ReactTouchEvent, useEffect, useRef, useState } from "react";
+import { FormEvent, ReactNode, TouchEvent as ReactTouchEvent, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   AppMetric,
+  DayTimeline,
   DogProfile,
   formationLabels,
   HumanProfile,
@@ -87,13 +88,17 @@ import {
   QUICK_LOG_SPECS,
   accidentTrend,
   buildTodayTimeline,
+  crossKindIntervals,
   dateKeysBetween,
   fieldDistribution,
   formatDuration,
   isAccident,
   logsForHistory,
+  napStats,
   pottyIntervals,
+  quickLogTodayStats,
   routineAdherence,
+  timeOfDayHistogram,
   TrainingFocus,
   nextTrainingFocus,
   quickLogKindForCategory,
@@ -122,6 +127,7 @@ import {
   milestoneWorkState,
   MilestoneSortMode,
   MilestoneWorkState,
+  resolveDependencies,
   sortMilestonesForDog,
   monthGridDays,
   parseLocalDate,
@@ -140,8 +146,14 @@ import {
 
 export function NotificationBell() {
   const { items, itemOccurrences, milestones, aloneTimeLogs, dogs } = useStore();
+  const { navigate } = useNavigation();
   const [open, setOpen] = useState(false);
   const [panelPos, setPanelPos] = useState<{ top: number; right: number } | null>(null);
+  // The item a notification resolves to, opened straight into its detail/management
+  // modal — no hunting through the calendar/tasks list for something the bell already
+  // knows the exact location of.
+  const [detailTask, setDetailTask] = useState<Item | null>(null);
+  const [detailDate, setDetailDate] = useState("");
   const buttonRef = useRef<HTMLButtonElement>(null);
   const notifications = computeNotifications(items.items, itemOccurrences.items, milestones.items, dogs.items, aloneTimeLogs.items);
 
@@ -151,6 +163,22 @@ export function NotificationBell() {
       setPanelPos({ top: rect.bottom + 8, right: window.innerWidth - rect.right });
     }
     setOpen((prev) => !prev);
+  }
+
+  // milestone-unlocked has nothing to open here — it jumps to the Milestones page,
+  // which already scrolls to and highlights a milestone from `focus.milestoneId`
+  // (see MilestonesView). Everything else is an Item, resolved in place.
+  function resolve(notification: NotificationItem) {
+    setOpen(false);
+    if (notification.milestoneId) {
+      navigate("milestones", { milestoneId: notification.milestoneId });
+      return;
+    }
+    if (!notification.itemId) return;
+    const item = items.items.find((entry) => entry.id === notification.itemId);
+    if (!item) return;
+    setDetailDate(notification.occurrenceDate ?? toDateKey(new Date()));
+    setDetailTask(item);
   }
 
   return (
@@ -165,15 +193,35 @@ export function NotificationBell() {
           <div className="notification-panel" style={{ top: panelPos.top, right: panelPos.right }}>
             <p className="eyebrow">Notifications</p>
             {notifications.length === 0 && <p className="small">Nothing needs attention right now.</p>}
-            {notifications.map((item: NotificationItem) => (
-              <article key={item.id} className={`notification ${item.severity}`}>
-                <strong>{item.title}</strong>
-                <p>{item.detail}</p>
-              </article>
-            ))}
+            {notifications.map((item: NotificationItem) => {
+              const clickable = !!item.itemId || !!item.milestoneId;
+              return (
+                <article
+                  key={item.id}
+                  className={`notification ${item.severity} ${clickable ? "is-clickable" : ""}`}
+                  onClick={clickable ? () => resolve(item) : undefined}
+                  role={clickable ? "button" : undefined}
+                  tabIndex={clickable ? 0 : undefined}
+                  onKeyDown={
+                    clickable
+                      ? (event) => {
+                          if (event.key === "Enter" || event.key === " ") {
+                            event.preventDefault();
+                            resolve(item);
+                          }
+                        }
+                      : undefined
+                  }
+                >
+                  <strong>{item.title}</strong>
+                  <p>{item.detail}</p>
+                </article>
+              );
+            })}
           </div>,
           document.body,
         )}
+      {detailTask && <ItemDetailModal task={detailTask} date={detailDate} onClose={() => setDetailTask(null)} />}
     </div>
   );
 }
@@ -345,30 +393,56 @@ function QuickLogRow({
   );
 }
 
-/** The persistent view behind a Dashboard tally: every entry of one kind, newest
- * first, not just today's count. Reuses `QuickLogRow` so edit/delete keep working
- * for free — this is just a different slice of the same `itemLogs` collection.
- * Capped at 30 days: this is a quick-glance list, not the archive — `DailyLogHistory`
- * on the Health page already covers longer-window trends as aggregates. */
+/** The persistent view behind a Dashboard tally: a kind-specific "what's happened
+ * today" summary (last pee/poo, counts, accidents — see `quickLogTodayStats`) up
+ * top, then every entry logged *today* below it, reusing `QuickLogRow` so edit/delete
+ * keep working for free. Deliberately today-only now, not a 30-day scroll — the raw
+ * list was hard to scan for a quick glance, and `DailyLogHistory` on the Health page
+ * already owns the longer-window trends/charts as aggregates. The link at the bottom
+ * is the bridge to that page for anyone who wants the fuller picture. */
 function QuickLogHistoryModal({ kind, onClose }: { kind: QuickLogKind; onClose: () => void }) {
   const { itemLogs, dogs } = useStore();
-  const { timezone } = useNavigation();
+  const { timezone, navigate } = useNavigation();
   const label = quickLogSpec(kind).label;
-  const cutoff = new Date();
-  cutoff.setDate(cutoff.getDate() - 30);
-  const cutoffIso = cutoff.toISOString();
+  const Icon = QUICK_LOG_ICONS[kind];
+  const todayKey = toDateKey(new Date());
+  const stats = quickLogTodayStats(itemLogs.items, kind, undefined, todayKey);
   const entries = itemLogs.items
-    .filter((log) => log.quickLogKind === kind && (log.happenedAt ?? log.loggedAt) >= cutoffIso)
+    .filter((log) => log.quickLogKind === kind && log.occurrenceDate === todayKey)
     .sort((a, b) => (b.happenedAt ?? b.loggedAt).localeCompare(a.happenedAt ?? a.loggedAt));
+
+  function formatStatValue(stat: (typeof stats)[number]): string {
+    if (stat.format === "time") return formatInZone(stat.value as string, timezone);
+    if (stat.format === "duration") return formatDuration(stat.value as number);
+    return String(stat.value);
+  }
 
   return (
     <Modal title={`${label} history`} onClose={onClose}>
       <div className="quick-log-history">
+        {stats.length > 0 && (
+          <div className="metric-grid quick-log-history-stats">
+            {stats.map((stat) => (
+              <AppMetric key={stat.label} label={stat.label} value={formatStatValue(stat)} icon={Icon} />
+            ))}
+          </div>
+        )}
+        <p className="eyebrow">Today's entries</p>
         {entries.length === 0 ? (
-          <p className="small">Nothing logged in the last 30 days.</p>
+          <p className="small">Nothing logged today.</p>
         ) : (
           entries.map((log) => <QuickLogRow key={log.id} log={log} dogs={dogs.items} timezone={timezone} />)
         )}
+        <button
+          className="text-button quick-log-history-more-link"
+          type="button"
+          onClick={() => {
+            navigate("health");
+            onClose();
+          }}
+        >
+          See full stats & trends for every day →
+        </button>
       </div>
     </Modal>
   );
@@ -1756,6 +1830,7 @@ function CalendarMilestonesPanel({
   onNavigate: () => void;
 }) {
   const { openQuickLog, quickLogModal } = useMilestoneQuickLog(dogId);
+  const { milestones: allMilestones } = useStore();
   const current = milestonesList.filter((item) => item.status === "current");
   const delayed = milestonesList.filter((item) => item.status === "delayed");
   const upNext = milestonesList.filter((item) => item.status === "locked");
@@ -1796,13 +1871,20 @@ function CalendarMilestonesPanel({
       )}
       <p className="eyebrow">Up next ({upNext.length})</p>
       <div className="calendar-grid" style={{ marginBottom: 24 }}>
-        {upNext.map((item) => (
-          <article className="event milestone-row" key={item.id} onClick={onNavigate}>
-            <span>{item.track}</span>
-            <strong>{item.title}</strong>
-            <p>{item.dependencies.length ? `Waiting on: ${item.dependencies.join(", ")}` : "Ready to start"}</p>
-          </article>
-        ))}
+        {upNext.map((item) => {
+          // Titles, not raw dependency ids — `resolveDependencies` already does this
+          // resolution for `WhyUnlocked` on the Training page; this row was the one
+          // spot still joining ids directly.
+          const deps = resolveDependencies(item, allMilestones.items, dogId);
+          const unmet = deps.filter((dep) => !dep.met);
+          return (
+            <article className="event milestone-row" key={item.id} onClick={onNavigate}>
+              <span>{item.track}</span>
+              <strong>{item.title}</strong>
+              <p>{unmet.length ? `Waiting on: ${unmet.map((dep) => dep.title).join(", ")}` : "Ready to start"}</p>
+            </article>
+          );
+        })}
         {upNext.length === 0 && <p className="small">Nothing queued.</p>}
       </div>
       {skipped.length > 0 && (
@@ -1995,7 +2077,7 @@ function DogSwitcher({ dogs, value, onChange }: { dogs: Dog[]; value: string; on
   );
 }
 
-type TrainingTab = "obedience" | ExposureCategory | "health" | "alone-time";
+type TrainingTab = "obedience" | ExposureCategory | "health" | "alone-time" | "all-types";
 
 /** "Open" deliberately bundles underway with not-yet-started: in Andrew's words the
  * split that matters is locked vs. open — things you could work on today — and the
@@ -2032,16 +2114,22 @@ export function TrainingView() {
   const activeDogId = dogId || dogs.items[0]?.id || "";
   const { openQuickLog, quickLogModal } = useMilestoneQuickLog(activeDogId);
   const isAloneTime = tab === "alone-time";
+  const isAllTypes = tab === "all-types";
+  // "All types" only fully answers "what's unlocked and ready across everything" when
+  // it isn't also fighting a stale sort choice — always sorts next-up, ignoring
+  // whatever a single track's dropdown was last set to.
+  const trainingTabLabel = isAllTypes ? "All types" : TRACK_LABELS[tab as Milestone["track"]];
 
   // Sorted once, up front, so the jump dropdown and the card grid can never disagree
   // about what order this track is in.
   const tabMilestones = sortMilestonesForDog(
     milestones.items.filter(
-      (milestone) => milestone.track === tab && (milestone.dogIds.length === 0 || milestone.dogIds.includes(activeDogId)),
+      (milestone) =>
+        (isAllTypes || milestone.track === tab) && (milestone.dogIds.length === 0 || milestone.dogIds.includes(activeDogId)),
     ),
     milestones.items,
     activeDogId,
-    sortMode,
+    isAllTypes ? "next-up" : sortMode,
   );
 
   // Search and status narrow the grid; the jump dropdown stays on the full list, since
@@ -2088,6 +2176,7 @@ export function TrainingView() {
           <label className="training-field">
             <span className="training-field-label">Training category</span>
             <select className="training-select" value={tab} onChange={(event) => setTab(event.target.value as TrainingTab)}>
+              <option value="all-types">All types</option>
               {TRACK_ORDER.map((track) => (
                 <option key={track} value={track}>
                   {TRACK_LABELS[track]}
@@ -2144,7 +2233,7 @@ export function TrainingView() {
                 <button
                   type="button"
                   className="training-jump-toggle"
-                  aria-label={`Jump to a ${TRACK_LABELS[tab as Milestone["track"]] ?? tab} training item`}
+                  aria-label={`Jump to a ${trainingTabLabel ?? tab} training item`}
                   aria-expanded={jumpOpen}
                   onClick={() => setJumpOpen((prev) => !prev)}
                 >
@@ -2177,10 +2266,10 @@ export function TrainingView() {
           {visibleMilestones.length === 0 && (
             <p className="small">
               {search
-                ? `Nothing in ${TRACK_LABELS[tab as Milestone["track"]]} matches "${query.trim()}".`
+                ? `Nothing in ${trainingTabLabel} matches "${query.trim()}".`
                 : statusFilter !== "all"
-                  ? `No ${TRACK_LABELS[tab as Milestone["track"]]} training is ${STATUS_FILTER_LABELS[statusFilter].toLowerCase()} for this dog.`
-                  : `No ${TRACK_LABELS[tab as Milestone["track"]]} training assigned to this dog yet.`}
+                  ? `No ${trainingTabLabel} training is ${STATUS_FILTER_LABELS[statusFilter].toLowerCase()} for this dog.`
+                  : `No ${trainingTabLabel} training assigned to this dog yet.`}
             </p>
           )}
           {visibleMilestones.map((milestone) => (
@@ -2204,7 +2293,7 @@ export function TrainingView() {
           onLog={() => openQuickLog(ALONE_TIME_TRAINING_ID)}
         />
       )}
-      {tab !== "obedience" && !isAloneTime && tab !== "health" && <ExposureGrid category={tab} />}
+      {tab !== "obedience" && !isAloneTime && tab !== "health" && !isAllTypes && <ExposureGrid category={tab} />}
       {quickLogModal}
     </div>
   );
@@ -2306,12 +2395,25 @@ function DailyLogHistory({ dogs, logs }: { dogs: Dog[]; logs: ItemLog[] }) {
   const water = fieldDistribution(logs, "water", "Intake", rangeKeys, dogId);
   const totalPotty = intervals.byDay.reduce((sum, day) => sum + day.breaks, 0);
 
+  // Cross-kind: how long after a drink/meal the nearest potty break follows, same
+  // day — the pattern that's most useful before there's enough data for a fixed
+  // schedule (see BACKLOG item 12).
+  const waterToPotty = crossKindIntervals(logs, "water", "potty", dogId, rangeKeys, { field: "Type", values: ["pee", "both"] });
+  const foodToPoop = crossKindIntervals(logs, "food", "potty", dogId, rangeKeys, { field: "Type", values: ["poo", "both"] });
+  const pottyTimeOfDay = timeOfDayHistogram(logs, "potty", dogId, rangeKeys);
+  const nap = napStats(logs, dogId, rangeKeys);
+  const daysWithSleep = nap.byDay.filter((day) => day.totalMinutes > 0);
+  const averageSleepMinutesPerLoggedDay =
+    daysWithSleep.length > 0 ? Math.round(daysWithSleep.reduce((sum, day) => sum + day.totalMinutes, 0) / daysWithSleep.length) : null;
+
   const distributions = [
     { title: "Stool consistency", rows: stool },
     { title: "Urine colour", rows: urine },
     { title: "Appetite", rows: appetite },
     { title: "Water intake", rows: water },
   ].filter((group) => group.rows.some((row) => row.count > 0));
+
+  const pottyTimeOfDayRows = pottyTimeOfDay.filter((bucket) => bucket.count > 0);
 
   if (dogs.length === 0) return null;
 
@@ -2342,7 +2444,7 @@ function DailyLogHistory({ dogs, logs }: { dogs: Dog[]; logs: ItemLog[] }) {
         </div>
       </div>
 
-      {totalPotty === 0 && accidents.total === 0 ? (
+      {totalPotty === 0 && accidents.total === 0 && nap.totalNaps === 0 ? (
         <p className="small">Nothing logged for this dog in the last {days} days.</p>
       ) : (
         <>
@@ -2363,6 +2465,16 @@ function DailyLogHistory({ dogs, logs }: { dogs: Dog[]; logs: ItemLog[] }) {
               icon={Check}
             />
             <AppMetric label="Best clean run" value={`${accidents.longestCleanStreak} days`} icon={Sparkles} />
+            <AppMetric
+              label="Water → potty"
+              value={waterToPotty.averageMinutes === null ? "—" : formatDuration(waterToPotty.averageMinutes)}
+              icon={Clock}
+            />
+            <AppMetric
+              label="Food → poop"
+              value={foodToPoop.averageMinutes === null ? "—" : formatDuration(foodToPoop.averageMinutes)}
+              icon={Clock}
+            />
           </div>
           <div className="chart-row">
             <div>
@@ -2377,6 +2489,23 @@ function DailyLogHistory({ dogs, logs }: { dogs: Dog[]; logs: ItemLog[] }) {
               <Sparkline values={accidents.byDay.map((day) => day.accidents)} />
             </div>
           </div>
+          {pottyTimeOfDayRows.length > 0 && (
+            <div>
+              <p className="eyebrow">Potty — time of day</p>
+              <div className="analytics-list">
+                {pottyTimeOfDayRows.map((bucket) => (
+                  <div key={bucket.label}>
+                    <span>
+                      {bucket.label} <span className="small">({bucket.count})</span>
+                    </span>
+                    <ProgressBar
+                      value={Math.round((bucket.count / Math.max(1, pottyTimeOfDayRows.reduce((sum, entry) => sum + entry.count, 0))) * 100)}
+                    />
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
           {distributions.map((group) => (
             <div key={group.title}>
               <p className="eyebrow">{group.title}</p>
@@ -2394,6 +2523,42 @@ function DailyLogHistory({ dogs, logs }: { dogs: Dog[]; logs: ItemLog[] }) {
               </div>
             </div>
           ))}
+          {nap.totalNaps > 0 && (
+            <div className="daily-log-sleep">
+              <p className="eyebrow">
+                <Moon size={14} aria-hidden /> Sleep
+              </p>
+              <div className="metric-grid">
+                <AppMetric label="Naps/day" value={nap.napsPerDay === null ? "—" : `${nap.napsPerDay}`} icon={Moon} />
+                <AppMetric
+                  label="Average nap"
+                  value={nap.averageDurationMinutes === null ? "—" : formatDuration(nap.averageDurationMinutes)}
+                  icon={Clock}
+                />
+                <AppMetric label="Typical bedtime" value={nap.typicalDownHour === null ? "—" : hourLabel(nap.typicalDownHour)} icon={Moon} />
+                <AppMetric label="Typical wake" value={nap.typicalWakeHour === null ? "—" : hourLabel(nap.typicalWakeHour)} icon={Sun} />
+              </div>
+              <div>
+                <p className="eyebrow">
+                  Total sleep per day{" "}
+                  {averageSleepMinutesPerLoggedDay !== null && (
+                    <span className="small">
+                      (avg {formatDuration(averageSleepMinutesPerLoggedDay)} on logged days — puppies this age typically run 18-20 hrs/day)
+                    </span>
+                  )}
+                </p>
+                <Sparkline values={nap.byDay.map((day) => day.totalMinutes)} />
+              </div>
+              <div className="day-timeline-list">
+                {nap.byDay.map((day) => (
+                  <div key={day.dateKey} className="day-timeline-row">
+                    <span className="small">{formatDate(day.dateKey)}</span>
+                    <DayTimeline segments={day.segments} />
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </>
       )}
     </section>
@@ -2410,11 +2575,19 @@ function carryForward(values: (number | null)[]): number[] {
   });
 }
 
+/** 0-23 hour → a plain "9:00 PM" label, for `napStats`' typical down/wake hours. */
+function hourLabel(hour: number): string {
+  const period = hour < 12 ? "AM" : "PM";
+  const twelveHour = hour % 12 === 0 ? 12 : hour % 12;
+  return `${twelveHour}:00 ${period}`;
+}
+
 // Health is now a lens over items rather than its own type: everything in a health
 // category, newest first, with its logged entries inline. Same data the calendar
 // shows, filtered — so a vet visit added from the calendar shows up here for free.
 export function HealthView() {
   const { dogs, items, itemLogs, milestones, people, aloneTimeLogs } = useStore();
+  const { timezone } = useNavigation();
   const [modal, setModal] = useState<"new" | Item | null>(null);
   const [healthLog, setHealthLog] = useState<{ dogIds?: string[]; selections?: Record<string, string | number> } | null>(null);
   const dogName = (id: string) => dogs.items.find((dog) => dog.id === id)?.name ?? id;
@@ -2422,6 +2595,61 @@ export function HealthView() {
     .filter(isHealthItem)
     .slice()
     .sort((a, b) => (b.date ?? "").localeCompare(a.date ?? ""));
+
+  // "Log health record"/"Log weight" write a standalone Quick log with no `itemId` —
+  // there's rarely a scheduled calendar item for every vet visit or weigh-in. The
+  // History section below used to only look at logs attached to a scheduled item
+  // (`log.itemId === event.id`), so every one of these was captured in the database
+  // and then never shown anywhere again once the day it happened scrolled off the
+  // Dashboard. Merging them in here is the fix — same data, just not silently dropped.
+  const standaloneHealthLogs = itemLogs.items.filter((log) => log.quickLogKind === "health" && !log.itemId);
+
+  type HealthHistoryRow = { date: string; render: ReactNode };
+  const historyRows: HealthHistoryRow[] = [
+    ...sortedEvents.map((event) => {
+      const logs = itemLogs.items.filter((log) => log.itemId === event.id);
+      return {
+        date: event.date ?? "",
+        render: (
+          <article className="event health-event-row" key={event.id} onClick={() => setModal(event)}>
+            <span>
+              {event.date ? formatDate(event.date) : "No date"} · {(event.dogIds ?? []).map(dogName).join(" & ") || "No dog tagged"}
+            </span>
+            <strong>{event.title}</strong>
+            <p className="small">{CATEGORY_LABELS[event.category]}</p>
+            {event.notes && <small>{event.notes}</small>}
+            {logs.map((log) => (
+              <small key={log.id} className="health-log-line">
+                {new Date(log.loggedAt).toLocaleDateString()}
+                {log.values.length > 0 ? ` — ${summarizeQuickLog(log)}` : ""}
+                {log.text ? ` — ${log.text}` : ""}
+              </small>
+            ))}
+            {event.documentUrl && (
+              <a href={event.documentUrl} target="_blank" rel="noreferrer" onClick={(clickEvent) => clickEvent.stopPropagation()}>
+                View record / receipt
+              </a>
+            )}
+          </article>
+        ),
+      };
+    }),
+    ...standaloneHealthLogs.map((log) => ({
+      date: (log.happenedAt ?? log.loggedAt).slice(0, 10),
+      render: <QuickLogRow key={log.id} log={log} dogs={dogs.items} timezone={timezone} />,
+    })),
+  ].sort((a, b) => b.date.localeCompare(a.date));
+
+  // Cost is captured on vet/vaccine/medication/grooming records but otherwise has
+  // nowhere it adds up — a list of per-visit dollar amounts isn't the same question
+  // as "how much has this cost so far." All-time, not time-windowed: this is meant
+  // to answer that one question simply, not become a second spending-analytics
+  // feature (see BACKLOG item 2 for the real one, which covers calendar-event costs
+  // generally and hasn't been built).
+  const totalLoggedCost = itemLogs.items
+    .filter((log) => log.quickLogKind === "health")
+    .reduce((sum, log) => sum + (Number(log.values.find((value) => value.fieldName === "Cost")?.value) || 0), 0);
+
   return (
     <div className="stack">
       <section className="panel">
@@ -2464,39 +2692,11 @@ export function HealthView() {
             <p className="eyebrow">History</p>
             <h2>Vet visits, vaccines & records</h2>
           </div>
+          {totalLoggedCost > 0 && <AppMetric label="Logged costs (all-time)" value={`$${totalLoggedCost.toFixed(2)}`} icon={HeartPulse} />}
         </div>
         <div className="task-list">
-          {sortedEvents.length === 0 && <p className="small">Nothing logged yet.</p>}
-          {sortedEvents.map((event) => {
-            const logs = itemLogs.items.filter((log) => log.itemId === event.id);
-            return (
-              <article className="event health-event-row" key={event.id} onClick={() => setModal(event)}>
-                <span>
-                  {event.date ? formatDate(event.date) : "No date"} · {(event.dogIds ?? []).map(dogName).join(" & ") || "No dog tagged"}
-                </span>
-                <strong>{event.title}</strong>
-                <p className="small">{CATEGORY_LABELS[event.category]}</p>
-                {event.notes && <small>{event.notes}</small>}
-                {logs.map((log) => (
-                  <small key={log.id} className="health-log-line">
-                    {new Date(log.loggedAt).toLocaleDateString()}
-                    {log.values.length > 0 ? ` — ${summarizeQuickLog(log)}` : ""}
-                    {log.text ? ` — ${log.text}` : ""}
-                  </small>
-                ))}
-                {event.documentUrl && (
-                  <a
-                    href={event.documentUrl}
-                    target="_blank"
-                    rel="noreferrer"
-                    onClick={(clickEvent) => clickEvent.stopPropagation()}
-                  >
-                    View record / receipt
-                  </a>
-                )}
-              </article>
-            );
-          })}
+          {historyRows.length === 0 && <p className="small">Nothing logged yet.</p>}
+          {historyRows.map((row) => row.render)}
         </div>
       </section>
       {modal && (

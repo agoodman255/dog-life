@@ -515,7 +515,7 @@ const milestoneCatalogue: Milestone[] = [
     steps: [
       { title: "Closed fist game", successCriteria: "Looks away from covered treat 8 of 10 reps (beginner)", sessionsRequired: 3, sessionsByDog: {} },
       { title: "Food on ground, hand covering", successCriteria: "Leaves visible item when cued (medium) — major rule: never reward speed over patience, never let the dog win by stealing", sessionsRequired: 4, sessionsByDog: {} },
-      { title: "Real-world proofing", successCriteria: "Passes low-value sidewalk items, leaves, or trash on a walk (hard)", sessionsRequired: 5, sessionsByDog: {} },
+      { title: "Real-world proofing", successCriteria: "Passes low-value sidewalk items, leaves, or trash on a walk, and yard mulch/sticks specifically (hard)", sessionsRequired: 5, sessionsByDog: {} },
     ],
     sources: [
       { title: "It's Your Choice — impulse training", type: "video", url: "https://www.youtube.com/watch?v=QIuxm5r17nE", publisher: "Dog Rules reference" },
@@ -1020,12 +1020,13 @@ const milestoneCatalogue: Milestone[] = [
         { title: "Withhold attention", successCriteria: "Handler withholds all petting/attention until all four paws are on the ground", sessionsRequired: 3, sessionsByDog: {} },
         { title: "Proof with greetings", successCriteria: "Greets a familiar person without jumping 8 of 10 times", sessionsRequired: 4, sessionsByDog: {} },
         { title: "Proof with strangers", successCriteria: "Does not jump on an unfamiliar person during a greeting", sessionsRequired: 4, sessionsByDog: {} },
+        { title: "Proof at floor level", successCriteria: "Stays settled, no jumping or face contact, when the handler sits or lies down on the ground nearby — reward calm four-on-the-floor approaches, remove all attention the instant paws or teeth land", sessionsRequired: 4, sessionsByDog: {} },
       ],
       sources: [
         { title: "Dog Should Not Jump on People (Zak George)", type: "video", url: "https://www.youtube.com/watch?v=49A12LPsE8M", publisher: "Dog Rules reference" },
         { title: "No Jumping training", type: "video", url: "https://www.youtube.com/watch?v=7P1DgDED23o", publisher: "Zak George" },
       ],
-      why: "Listed as 'Not jumping on strangers' in the 8-16 week training schedule. Dogs want attention for greeting — taking that away until paws are down is what teaches the alternative.",
+      why: "Listed as 'Not jumping on strangers' in the 8-16 week training schedule. Dogs want attention for greeting — taking that away until paws are down is what teaches the alternative. Floor-level proofing added 2026-08-08: getting on the ground is its own distinct trigger, distinct from greeting a standing person, and worth a proactive rep of its own.",
     },
     {
       id: "grooming-desensitizing",
