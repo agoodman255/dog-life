@@ -1,4 +1,4 @@
-import { Activity, Check, ChevronDown, ChevronRight, Droplet, Dumbbell, GlassWater, GraduationCap, HeartPulse, Lock, Plus, Trophy, Unlock, Utensils, X } from "lucide-react";
+import { Activity, Check, ChevronDown, ChevronRight, Droplet, Dumbbell, GlassWater, GraduationCap, HeartPulse, Lock, Moon, Plus, Trophy, Unlock, Utensils, X } from "lucide-react";
 import { FormEvent, ReactNode, useEffect, useState } from "react";
 import { useSession } from "./auth";
 import { useNavigation } from "./navigation";
@@ -45,6 +45,9 @@ import {
   resolveChecklistDefs,
   isHealthItem,
   resolveDependencies,
+  directDependents,
+  stepProgressTrend,
+  stepReadinessNote,
   to12Hour,
 } from "./utils";
 
@@ -606,11 +609,27 @@ export const QUICK_LOG_ICONS: Record<QuickLogKind, typeof Droplet> = {
   food: Utensils,
   water: GlassWater,
   health: HeartPulse,
+  nap: Moon,
 };
 
 /** One dog's own copy of the fields a shared Quick log would otherwise force to be
  * identical across every dog it's logged for. */
 type PerDogEntry = { selections: Record<string, string | number | null>; rating: number | undefined; notes: string };
+
+/** One extra training type logged in the same session as the form's primary one — a
+ * real session usually works several things together (sit, leave it, and a recall
+ * rep in one walk), so the primary training block's milestone/steps/rating/notes
+ * shape repeats per additional entry, each submitting as its own row via
+ * `addQuickLogGroup` with its own independent rating. Dogs stay shared with the top
+ * of the form — the same session, same dog(s) present, just several skills worked. */
+type AdditionalTrainingEntry = {
+  id: string;
+  trainingType: string;
+  stepTitles: string[];
+  selections: Record<string, string | number | null>;
+  rating: number | undefined;
+  notes: string;
+};
 
 /** The primary-selection-plus-sub-fields-plus-rating-plus-notes block, factored out
  * of `QuickLogForm` so it can render once (the shared, same-for-every-dog default)
@@ -855,6 +874,26 @@ export function QuickLogForm({
     });
   }, [perDogMode, dogIds.join(",")]);
 
+  // Extra training types logged in the same session as the primary one — see
+  // `AdditionalTrainingEntry`. Not offered while editing, same reasoning as
+  // `perDogMode`: splitting an existing entry into several is a delete-and-relog.
+  const [additionalTraining, setAdditionalTraining] = useState<AdditionalTrainingEntry[]>([]);
+
+  function addAnotherTraining() {
+    setAdditionalTraining((prev) => [
+      ...prev,
+      { id: makeId("training-entry"), trainingType: "", stepTitles: [], selections: {}, rating: undefined, notes: "" },
+    ]);
+  }
+
+  function removeAdditionalTraining(id: string) {
+    setAdditionalTraining((prev) => prev.filter((entry) => entry.id !== id));
+  }
+
+  function updateAdditionalTraining(id: string, patch: Partial<AdditionalTrainingEntry>) {
+    setAdditionalTraining((prev) => prev.map((entry) => (entry.id === id ? { ...entry, ...patch } : entry)));
+  }
+
   const spec = quickLogSpec(kind);
   const isAloneTime = trainingType === ALONE_TIME_TRAINING_ID;
   const selectedMilestone = milestones.items.find((entry) => entry.id === trainingType);
@@ -876,6 +915,7 @@ export function QuickLogForm({
     // milestone, so keeping them would tick steps of something no longer selected.
     setStepTitles([]);
     setRating(undefined);
+    setAdditionalTraining([]);
     setError("");
   }
 
@@ -885,6 +925,7 @@ export function QuickLogForm({
     setStepTitles(initialStepTitles ?? []);
     setRating(undefined);
     setNotes("");
+    setAdditionalTraining([]);
     setError("");
     setResult(null);
   }
@@ -907,6 +948,21 @@ export function QuickLogForm({
       return { ...prev, [dogId]: { ...current, ...patch } };
     });
   }
+
+  // Two-tap kinds (currently just Nap): nothing left to fill in once the primary chip
+  // is answered — no sub-fields, no rating — so waiting for a separate Save tap would
+  // be a step that exists for every other kind's sake, not this one's. Fires once the
+  // primary value actually changes, after dog(s) are already picked (submit() itself
+  // guards the empty-dogIds case, so tapping the chip too early just surfaces that
+  // error instead of silently doing nothing).
+  const isTwoTapKind = spec.fields.length === 0 && !!spec.skipRating && kind !== "training";
+  useEffect(() => {
+    if (!isTwoTapKind || editingLog || perDogMode) return;
+    const primaryValue = selections[spec.primary.name];
+    if (primaryValue === null || primaryValue === undefined) return;
+    submit();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isTwoTapKind, selections[spec.primary.name]]);
 
   const visibleFields = spec.fields.filter((field) => quickLogFieldVisible(field, selections));
 
@@ -936,13 +992,20 @@ export function QuickLogForm({
   // in the spec's option list — write it in by title so the log stays readable
   // without a join. Shared by the single-entry and per-dog submit paths so a split
   // entry's values are built exactly the way a shared entry's would be.
-  function buildValues(fromSelections: Record<string, string | number | null>, fromVisibleFields: QuickLogField[]): LogFieldValue[] {
+  function buildValues(
+    fromSelections: Record<string, string | number | null>,
+    fromVisibleFields: QuickLogField[],
+    // Additional training entries (multi-select logging) have their own milestone,
+    // distinct from the form's primary `trainingType` — pass its title in rather than
+    // falling back to the primary's, or every extra entry would mislabel itself.
+    trainingTypeTitleOverride?: string,
+  ): LogFieldValue[] {
     const values: LogFieldValue[] = [];
     if (kind === "training") {
       values.push({
         fieldName: "Training type",
         dataType: "text",
-        value: isAloneTime ? "Alone time" : (selectedMilestone?.title ?? trainingType),
+        value: trainingTypeTitleOverride ?? (isAloneTime ? "Alone time" : (selectedMilestone?.title ?? trainingType)),
       });
     }
     [spec.primary, ...fromVisibleFields].forEach((field) => {
@@ -978,6 +1041,16 @@ export function QuickLogForm({
       if (!spec.skipRating && !rating) return setError("Give it a 1-5 score.");
     }
 
+    // Additional training entries with a milestone actually picked need their own
+    // score, same as the primary block — an entry left blank (added, then abandoned)
+    // is silently dropped below rather than blocking submission over it.
+    const validAdditionalTraining = additionalTraining.filter((entry) => entry.trainingType);
+    if (!perDogMode) {
+      for (const entry of validAdditionalTraining) {
+        if (!entry.rating) return setError(`Give "${milestones.items.find((item) => item.id === entry.trainingType)?.title}" a 1-5 score.`);
+      }
+    }
+
     setSubmitting(true);
     setError("");
 
@@ -1010,6 +1083,46 @@ export function QuickLogForm({
         };
       });
       const outcome = await addQuickLogGroup(entries);
+      setSubmitting(false);
+      if (!outcome) return setError("Couldn't save that. Try again.");
+      setResult(outcome);
+      return;
+    }
+
+    // Multi-select training: the primary block plus each additional training type
+    // ticked in this session, each its own row/rating/notes, submitted together so
+    // they're evaluated against the same occurrence slot in one satisfyOccurrence
+    // call — same reasoning as the per-dog-split path above.
+    if (kind === "training" && !isAloneTime && validAdditionalTraining.length > 0) {
+      const primaryEntry: QuickLogInput = {
+        kind,
+        date,
+        itemId,
+        occurrenceDate,
+        happenedAt,
+        dogIds,
+        values: buildValues(selections, visibleFields),
+        rating,
+        notes: notes.trim(),
+        milestoneId,
+        completedStepTitles,
+      };
+      const extraEntries: QuickLogInput[] = validAdditionalTraining.map((entry) => {
+        const entryVisibleFields = spec.fields.filter((field) => quickLogFieldVisible(field, entry.selections));
+        const entryMilestoneTitle = milestones.items.find((item) => item.id === entry.trainingType)?.title ?? entry.trainingType;
+        return {
+          kind,
+          date,
+          happenedAt,
+          dogIds,
+          values: buildValues(entry.selections, entryVisibleFields, entryMilestoneTitle),
+          rating: entry.rating,
+          notes: entry.notes.trim(),
+          milestoneId: entry.trainingType,
+          completedStepTitles: entry.stepTitles,
+        };
+      });
+      const outcome = await addQuickLogGroup([primaryEntry, ...extraEntries]);
       setSubmitting(false);
       if (!outcome) return setError("Couldn't save that. Try again.");
       setResult(outcome);
@@ -1058,10 +1171,14 @@ export function QuickLogForm({
         <p className="quick-log-result-headline">
           <Check size={18} aria-hidden /> Logged.
         </p>
-        {result.perDog.map((entry) => {
+        {result.perDog.map((entry, index) => {
           const dogName = dogs.items.find((dog) => dog.id === entry.dogId)?.name ?? "";
           return (
-            <div className="quick-log-dog-result" key={entry.dogId}>
+            // Multi-select training logging can report more than one entry for the
+            // same dog (one per training type logged) — `entry.dogId` alone isn't a
+            // unique key any more, so the milestone id (or the index, if there
+            // wasn't one) breaks the tie.
+            <div className="quick-log-dog-result" key={`${entry.dogId}-${entry.milestone?.id ?? index}`}>
               {showDogNames && <p className="eyebrow">{dogName}</p>}
               {entry.milestone && (
                 <div className="quick-log-progress">
@@ -1198,6 +1315,8 @@ export function QuickLogForm({
         </div>
       )}
 
+      {spec.helperText && <p className="small quick-log-helper-text">{spec.helperText}</p>}
+
       <div className="form-field">
         Which dog(s)?
         <div className="subtabs" role="group" aria-label="Dogs">
@@ -1280,10 +1399,113 @@ export function QuickLogForm({
               </div>
             </div>
           )}
+          {!editingLog && !isAloneTime && !perDogMode && (
+            <>
+              {additionalTraining.map((entry) => {
+                // A milestone already picked elsewhere in this session (the primary
+                // block or a sibling entry) is hidden from this one's list — logging
+                // the same training type twice as "different" entries would just
+                // confuse which rating applies — but never hidden from *its own*
+                // entry, or picking it here would blank out its own label.
+                const chosenElsewhere = new Set(
+                  [trainingType, ...additionalTraining.filter((other) => other.id !== entry.id).map((other) => other.trainingType)].filter(
+                    Boolean,
+                  ),
+                );
+                const pickerMilestones = relevantMilestones.filter(
+                  (item) => item.id === entry.trainingType || !chosenElsewhere.has(item.id),
+                );
+                const entryMilestone = milestones.items.find((item) => item.id === entry.trainingType);
+                const entryVisibleFields = spec.fields.filter((field) => quickLogFieldVisible(field, entry.selections));
+                return (
+                  <div className="quick-log-additional-training" key={entry.id}>
+                    <div className="row between">
+                      <p className="eyebrow">Also worked on</p>
+                      <button
+                        className="text-button small"
+                        type="button"
+                        onClick={() => removeAdditionalTraining(entry.id)}
+                        aria-label="Remove this training type from the session"
+                      >
+                        Remove
+                      </button>
+                    </div>
+                    <div className="form-field">
+                      {spec.primary.label}
+                      <TrainingTypePicker
+                        milestones={pickerMilestones}
+                        dogIds={dogIds}
+                        dogs={dogs.items}
+                        value={entry.trainingType}
+                        onChange={(id) => updateAdditionalTraining(entry.id, { trainingType: id, stepTitles: [] })}
+                      />
+                    </div>
+                    {entryMilestone && (
+                      <div className="form-field">
+                        Which steps did you work through?
+                        <div className="quick-log-steps">
+                          {entryMilestone.steps.map((step) => (
+                            <label key={step.title} className="quick-log-step">
+                              <input
+                                type="checkbox"
+                                checked={entry.stepTitles.includes(step.title)}
+                                onChange={() =>
+                                  updateAdditionalTraining(entry.id, {
+                                    stepTitles: entry.stepTitles.includes(step.title)
+                                      ? entry.stepTitles.filter((title) => title !== step.title)
+                                      : [...entry.stepTitles, step.title],
+                                  })
+                                }
+                              />
+                              <span>
+                                <strong>{step.title}</strong>
+                                <small>
+                                  {(dogIds.length > 0 ? dogIds : entryMilestone.dogIds)
+                                    .map((dogId) => {
+                                      const name = dogs.items.find((dog) => dog.id === dogId)?.name ?? "";
+                                      return `${name} ${stepSessions(step, dogId)}/${step.sessionsRequired}`;
+                                    })
+                                    .join(" · ")}
+                                </small>
+                                <small>{step.successCriteria}</small>
+                              </span>
+                            </label>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                    {entryMilestone && (
+                      <QuickLogFieldsGroup
+                        spec={spec}
+                        visibleFields={entryVisibleFields}
+                        showPrimary={false}
+                        selections={entry.selections}
+                        setField={(name, value) =>
+                          updateAdditionalTraining(entry.id, {
+                            selections: { ...entry.selections, [name]: entry.selections[name] === value ? null : value },
+                          })
+                        }
+                        setFieldValue={(name, value) =>
+                          updateAdditionalTraining(entry.id, { selections: { ...entry.selections, [name]: value } })
+                        }
+                        rating={entry.rating}
+                        setRating={(value) => updateAdditionalTraining(entry.id, { rating: value })}
+                        notes={entry.notes}
+                        setNotes={(value) => updateAdditionalTraining(entry.id, { notes: value })}
+                      />
+                    )}
+                  </div>
+                );
+              })}
+              <button className="text-button small" type="button" onClick={addAnotherTraining}>
+                <Plus size={14} aria-hidden /> Add another training type to this session
+              </button>
+            </>
+          )}
         </>
       ) : null}
 
-      {!editingLog && dogIds.length > 1 && (
+      {!editingLog && dogIds.length > 1 && additionalTraining.length === 0 && (
         <label className="quick-log-per-dog-toggle">
           <input type="checkbox" checked={perDogMode} onChange={(event) => setPerDogMode(event.target.checked)} />
           These differ per dog
@@ -2354,7 +2576,7 @@ export function MilestoneCard({
    * real session with a rating, a time, notes and an undo. */
   onQuickLog?: (stepTitle?: string) => void;
 }) {
-  const { milestones, dogs } = useStore();
+  const { milestones, dogs, itemLogs } = useStore();
   const [collapsed, setCollapsed] = useState(defaultCollapsed ?? false);
   const progress = milestoneProgress(milestone, dogId);
   const effectiveStatus = milestoneStatusFor(milestone, milestones.items, dogId);
@@ -2363,6 +2585,9 @@ export function MilestoneCard({
   // switching the whole page over to them.
   const otherDogs = milestone.dogIds.filter((id) => id !== dogId);
   const doneSteps = milestone.steps.filter((step) => stepSessions(step, dogId) >= step.sessionsRequired).length;
+  // Not transitive — just "this was one of theirs" — so the label reads "also needed
+  // for", never "unlocks", in case the other side has more than one prerequisite.
+  const dependents = directDependents(milestone, milestones.items);
   return (
     <article className="milestone-card">
       <div className="row between">
@@ -2411,11 +2636,16 @@ export function MilestoneCard({
         <>
           <p className="eyebrow">Why isn't this unlocked?</p>
           <WhyUnlocked milestone={milestone} allMilestones={milestones.items} dogId={dogId} />
+          {dependents.length > 0 && (
+            <p className="small milestone-dependents">Also needed for: {dependents.map((entry) => entry.title).join(", ")}</p>
+          )}
           <p>{milestone.why}</p>
           <div className="steps">
             {milestone.steps.map((step) => {
               const sessions = stepSessions(step, dogId);
               const done = sessions >= step.sessionsRequired;
+              const trendInfo = stepProgressTrend(itemLogs.items, milestone.id, step.title, dogId);
+              const readinessNote = stepReadinessNote(done, trendInfo);
               return (
                 <div className="step" key={step.title}>
                   <span className={done ? "dot done" : "dot"} />
@@ -2424,6 +2654,9 @@ export function MilestoneCard({
                     <p>
                       {step.successCriteria} · {sessions}/{step.sessionsRequired} sessions
                     </p>
+                    {readinessNote && (
+                      <p className={`step-readiness-note ${trendInfo.trend === "declining" ? "caution" : ""}`}>{readinessNote}</p>
+                    )}
                   </div>
                   {!done && onQuickLog && (
                     <button
@@ -2589,6 +2822,54 @@ export function Sparkline({ values, width = 220, height = 56 }: { values: number
   return (
     <svg width={width} height={height} viewBox={`0 0 ${width} ${height}`} role="img" aria-label={`Trend across ${values.length} points`}>
       <polyline points={points} fill="none" stroke="var(--teal)" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
+/** One day's sleep as a shape instead of two numbers — a shaded block per logged
+ * down→wake segment across a plain 24-hour bar, so "when does she go down, when does
+ * she wake up" is something you see at a glance across a week of rows. Same hand-
+ * rolled-SVG, CSS-variable-color approach `Sparkline` uses; this app has no charting
+ * library on purpose. */
+export function DayTimeline({
+  segments,
+  width = 260,
+  height = 20,
+}: {
+  segments: { startAt: string; endAt: string }[];
+  width?: number;
+  height?: number;
+}) {
+  const hourWidth = width / 24;
+  return (
+    <svg
+      width={width}
+      height={height}
+      viewBox={`0 0 ${width} ${height}`}
+      role="img"
+      aria-label={segments.length === 0 ? "No sleep logged" : `${segments.length} sleep segment${segments.length === 1 ? "" : "s"}`}
+    >
+      <rect x={0} y={0} width={width} height={height} fill="var(--paper)" stroke="var(--line)" />
+      {segments.map((segment, index) => {
+        const start = new Date(segment.startAt);
+        const startHour = start.getHours() + start.getMinutes() / 60;
+        const end = new Date(segment.endAt);
+        // Attributed whole to the day it started (see `napStats`) — clip the bar at
+        // the row's right edge for a wake that lands the next calendar day, rather
+        // than compute an end hour past 24 and draw off the row.
+        const endHour = end.toDateString() === start.toDateString() ? end.getHours() + end.getMinutes() / 60 : 24;
+        return (
+          <rect
+            key={index}
+            x={startHour * hourWidth}
+            y={2}
+            width={Math.max(2, (endHour - startHour) * hourWidth)}
+            height={height - 4}
+            rx={3}
+            fill="var(--teal)"
+          />
+        );
+      })}
     </svg>
   );
 }

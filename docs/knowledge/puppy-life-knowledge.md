@@ -6,7 +6,8 @@ source of truth the app's seed data (`src/data.ts`) is built from — update thi
 first when facts change, then regenerate seed data / re-run `supabase/schema.sql`
 and `supabase/seed.sql` to sync the live app.
 
-**Today's date for context: 2026-07-11.** Puppy pickup (Aug 1, 2026) has not happened yet.
+**Today's date for context: 2026-08-08.** Puppy pickup has happened — see the corrected
+date below (2026-08-08 update).
 
 ---
 
@@ -19,10 +20,10 @@ and `supabase/seed.sql` to sync the live app.
 | Sex | Unknown — TBD at pickup |
 | Name | Mara |
 | Estimated adult weight | 30–40 lbs (max) |
-| Pickup date | **Saturday, August 1, 2026** (mid-afternoon) |
+| Pickup date | **Monday, August 3, 2026, afternoon (~4pm)** — corrected 2026-08-08; originally planned for Sat 8/1, actually landed two days later. |
 | Health records | Breeder-provided, to be uploaded after pickup |
 | Vet | Canyons Vet (same clinic as Griz) |
-| First vet appointment | **August 3, 2026, 2:00 PM** |
+| First vet appointment | Was scheduled for **August 3, 2026, 2:00 PM** — the same date pickup ended up landing on. **Unconfirmed whether this happened as originally scheduled or needed to move; ask Andrew before assuming either way.** |
 
 Sex, birth date, color/coat, and microchip ID stay unset in the app until pickup.
 
@@ -164,11 +165,38 @@ As a placeholder's date approaches (~7–14 days out), the app should prompt to 
 - **After the fact:** do nothing, just clean up
 - **Major rule — specific potty time is a "job":** ignore the dog until potty happens, reward the instant they squat (closed hand with 2 treats at the nose), then unleash a short puppy play-time party after
 - **Other occasions (up to ~4 months):** reward all outdoor potty, but as a side activity — treat + verbal only, no play party, then continue whatever activity was happening
+- **Potty vs. explore delineation (added 2026-08-08):** our yard is mulch/sticks —
+  overstimulating and easy to mistake sniffing-to-explore for sniffing-to-go. Extends the
+  "specific potty time is a job" rule above directly: take her to a small, contained,
+  leashed spot first (we're testing artificial turf with her scent rubbed onto it as that
+  spot), ignore her there until she goes, reward the instant she finishes, **then**
+  release her into the mulch yard to explore as the reward — never the other way around.
+  If the turf spot doesn't take, fall back to a contained corner of the mulch yard rather
+  than free-roaming the whole thing, and keep walks there short rather than letting
+  exploring drift into eating mulch/sticks (see Leave It below for that half of it).
+  Real reference: [How Do I Stop My Puppy From Eating Mulch and Sticks?](https://www.petco.com/content/content-hub/home/questions/02/6/764701.html) (Petco).
+
+### Collar desensitization (added 2026-08-08)
+She's not tolerating a collar yet, so we're using a step-in harness + slip leash for
+functional control now while collar work runs on its own track — not a race against the
+harness working fine. Loop-and-lure sequence: hold the collar in a loose loop, let her
+sniff it, lure her nose *through* the loop with a treat before it ever touches her neck,
+reward for tolerating a few seconds, remove it before she fusses, and stretch the
+duration over days. She opts in; we don't put it on and walk away. Two weeks is a normal
+timeline for this — don't compress it just because the harness/slip-lead workaround makes
+it feel less urgent. Real references: [30 Day Perfect Pup — Zak George](https://pupford.com/30-day-perfect-pup-with-zak-george-training/)
+(day-by-day includes collar/equipment introduction); already-linked leash resources in
+Section 14 cover the same gentle-introduction philosophy.
+
+**App note:** collar/harness desensitization already has a home in the app — Training →
+Cooperative handling → **Collar** (and **Harness**) exposure items. Log real progress
+there (not-started → introduced → comfortable) rather than tracking it here by hand.
 
 ### Command-by-command notes (with real linked resources — see Section 14)
 - **Name / Look at Me:** beginner = lure to force eye contact; medium = add distance/new places/unexpected timing; hard = different people/places/distractions
 - **Leash:** beginner = circles indoors, reward attention; medium = change location/distance; hard = add other skills while leashed in new places; if the dog pulls, stop — don't yell — wait for redirect then reward
-- **Leave It:** beginner = closed hand; medium = food on ground, hand covering (**major rule: never let the dog "win" by stealing — start slow, never reward speed over patience**); hard = real-life distractions (walks, trash, bones)
+- **Leave It:** beginner = closed hand; medium = food on ground, hand covering (**major rule: never let the dog "win" by stealing — start slow, never reward speed over patience**); hard = real-life distractions (walks, trash, bones) — **our real-world proofing ground is the yard mulch/sticks specifically**, not just generic sidewalk items; if treats/toys don't win outright at this age, that's an environment-management gap, not a training failure — block access (temporary fencing off mulch beds, keep her leashed rather than free-roaming) while reps build up, rather than expecting willpower to close the gap on its own.
+- **Give / Drop It:** trade-based, not a wrestling match — offer a lower-value item back in exchange for a higher-value treat, praise/reward the moment she releases, fade from "always show the treat first" to a verbal cue with a beat of delay before the treat appears, then extend from toys to found objects (socks, cords) the same way. Bitter spray is a fine passive supplement on objects you can't remove, not a substitute for the trade. Real reference: [How to Teach Your Dog to Drop It](https://www.akc.org/expert-advice/training/teaching-your-dog-to-drop-it/) (AKC). **Already tracked in the app** as the `Drop it` milestone, Training → Obedience — log real reps there.
 - **Sit:** beginner = lure to plop into sit; medium = lure with one hand, feed from the other (to fade the lure); hard = verbal cue only, no hand signal
 - **Lay:** start from sit position, lure down
 - **Stay:** beginner = catch/reward a 3-second stay; medium = increase distance/duration; hard = surprise stay + uncontrolled environment (rolling toy, other people)
@@ -176,7 +204,7 @@ As a placeholder's date approaches (~7–14 days out), the app should prompt to 
 - **Mat Training:** based on Dr. Karen Overall's Protocol for Relaxation; kibble reward once dog settles into a relaxed one-hip position on the mat; if the dog leaves the mat, pick it up and restart from the last spot
 - **Bark Training:** covers not barking at toys, when bored, waiting for a treat, at the door/doorbell, or in the crate
 - **Crate Training:** crate is **never** punishment; always exercise first; keep sessions 15 min–1 hr early on (shorter = more frequent is fine); intro = let the dog explore + treats/toys inside to build positive association; then slowly close (don't lock) the door, feeding treats through it, supervising heavily
-- **No Jumping:** dog gets no attention/petting unless all four paws are on the ground — this is how they unlearn jumping to greet
+- **No Jumping:** dog gets no attention/petting unless all four paws are on the ground — this is how they unlearn jumping to greet. **Floor-level proofing (added 2026-08-08):** our specific trigger is jumping/face-biting when a person is sitting or lying on the ground near her — remove all attention the instant paws or teeth land (turn away, no eye contact, no talking), reward calm four-on-the-floor approaches heavily, and add a proactive rep: drop to the ground *before* she's aroused, reward her for staying settled a beat, and build the duration up rather than only reacting once she's already jumping. **Already tracked in the app** as the `No jumping on people` milestone, Training → Obedience, which now has a dedicated floor-level step.
 - **Advanced tricks (marked "pending update" in the source — not yet finalized):** Speak, Roll Over, Spin, Shake, Jump Over, Crawl
 
 ## 9. Week-by-Week Training Schedule (from Dog.xlsx)
@@ -321,6 +349,9 @@ target (~4 hrs) that lands before the age-based guidance suggests a puppy that a
 - No jumping — Zak George: https://www.youtube.com/watch?v=49A12LPsE8M · https://www.youtube.com/watch?v=7P1DgDED23o
 - Advanced tricks (Zak George): https://www.youtube.com/watch?v=PS8sTLqKfA8
 - Complete Guide to Raising a Puppy (playlist): https://www.youtube.com/watch?v=f_X-0VJJUL8&list=PLMssKIjsDxXmMGypWsr8u-yGOUSoPoozb
+- Drop It / Give (trade-based method) — AKC: https://www.akc.org/expert-advice/training/teaching-your-dog-to-drop-it/
+- Eating mulch/sticks outside — Petco: https://www.petco.com/content/content-hub/home/questions/02/6/764701.html
+- Collar comfort/introduction — 30 Day Perfect Pup, Zak George: https://pupford.com/30-day-perfect-pup-with-zak-george-training/
 - 30 Day Perfect Pup — Zak George (day-by-day videos): https://pupford.com/30-day-perfect-pup-with-zak-george-training/
 - 30 Day Perfect Pup — PDF booklet: https://s3.us-east-2.amazonaws.com/30-day-perfect-pup-manual/30-Day-Perfect-Pup-With-Zak-George.pdf
 - The Dog Training Experience (Inertia, day-by-day): https://www.youtube.com/watch?v=mIot0mHLemQ&list=PLMssKIjsDxXl_ZXQgcHlEY_fC-yL5P76N

@@ -133,12 +133,18 @@ export type QuickLogSpec = {
    * vet visit or a weight check isn't a subjective outcome the way a potty break or
    * a training session is — forcing a rating on it would just be a tap nobody means. */
   skipRating?: boolean;
+  /** Short standing reminder shown above the form, once, the moment this kind is
+   * opened — for guidance that isn't a field to fill in but matters every time (e.g.
+   * potty's "contained spot, ignore until done" protocol). Same idea as the exposure
+   * grid's category blurb, just attached per-kind instead. */
+  helperText?: string;
 };
 
 export const QUICK_LOG_SPECS: QuickLogSpec[] = [
   {
     kind: "potty",
     label: "Potty",
+    helperText: "Contained spot on leash, ignore until she goes, reward the instant she finishes — explore time is the reward after, not before.",
     primary: {
       name: "Type",
       label: "What was it?",
@@ -306,6 +312,28 @@ export const QUICK_LOG_SPECS: QuickLogSpec[] = [
     fields: [],
     ratingLabel: "How's their hydration?",
     notesPlaceholder: "Anything unusual — gulping, panting, dry gums…",
+  },
+  {
+    // Two-tap by design: open Nap, tap Down or Wake, done. Not a subjective outcome
+    // (skipRating) and nothing else to fill in (empty fields) — QuickLogForm auto-
+    // submits the moment the primary chip is tapped for any spec shaped like this,
+    // so logging a 2am wake-up doesn't demand a rating and a second Save tap.
+    kind: "nap",
+    label: "Nap",
+    helperText: "Log \"Down\" when she goes to sleep and \"Wake\" when she gets up — pairs of these build the sleep timeline on the Health page.",
+    primary: {
+      name: "Event",
+      label: "Down or up?",
+      input: "choice",
+      options: [
+        { value: "down", label: "Down" },
+        { value: "wake", label: "Wake" },
+      ],
+    },
+    fields: [],
+    ratingLabel: "",
+    notesPlaceholder: "Anything worth remembering — restless, woke early, settled fast…",
+    skipRating: true,
   },
   {
     // Replaces the old per-item, freely-renamable `logFields` for these five
@@ -609,6 +637,275 @@ export function fieldDistribution(
     label: option.label,
     count: relevant.filter((log) => logValue(log, fieldName) === option.value).length,
   }));
+}
+
+export type QuickLogTodayStat = {
+  label: string;
+  value: string | number;
+  /** How the view should render `value` — an ISO timestamp formatted through the
+   * household's timezone, a minute count through `formatDuration`, or (omitted)
+   * displayed as-is. Kept out of this function's own output so utils.ts stays
+   * timezone-agnostic, same reasoning as every other stat here returning raw
+   * minutes/ISO strings for the view layer to format. */
+  format?: "time" | "duration";
+};
+
+/** What's happened today, for one Quick log kind — the handful of numbers people
+ * actually glance at first (last time, today's count, accidents), distinct per kind
+ * rather than one generic shape: "last pee vs last poo" isn't the same question as
+ * "last training session length." Feeds the Dashboard history modal's summary
+ * header; the modal's list below it is still the full-detail entries.
+ *
+ * `dogId` omitted means every dog — the modal this feeds has no per-dog selector. */
+export function quickLogTodayStats(logs: ItemLog[], kind: QuickLogKind, dogId: string | undefined, todayKey: string): QuickLogTodayStat[] {
+  const todayLogs = logsForHistory(logs, kind, [todayKey], dogId); // oldest first
+  const timeOf = (log: ItemLog) => log.happenedAt ?? log.loggedAt;
+  const lastMatching = (predicate: (log: ItemLog) => boolean): ItemLog | undefined => {
+    for (let i = todayLogs.length - 1; i >= 0; i--) {
+      if (predicate(todayLogs[i])) return todayLogs[i];
+    }
+    return undefined;
+  };
+  const durationTotal = (list: ItemLog[]) =>
+    list.reduce((sum, log) => sum + (Number(log.values.find((value) => value.fieldName === "Duration")?.value) || 0), 0);
+
+  const stats: QuickLogTodayStat[] = [];
+  const last = todayLogs[todayLogs.length - 1];
+
+  switch (kind) {
+    case "potty": {
+      const isPee = (log: ItemLog) => ["pee", "both"].includes(logValue(log, "Type") ?? "");
+      const isPoo = (log: ItemLog) => ["poo", "both"].includes(logValue(log, "Type") ?? "");
+      const lastPee = lastMatching(isPee);
+      const lastPoo = lastMatching(isPoo);
+      if (lastPee) stats.push({ label: "Last pee", value: timeOf(lastPee), format: "time" });
+      if (lastPoo) stats.push({ label: "Last poo", value: timeOf(lastPoo), format: "time" });
+      stats.push({ label: "Pees today", value: todayLogs.filter(isPee).length });
+      stats.push({ label: "Poos today", value: todayLogs.filter(isPoo).length });
+      stats.push({ label: "Accidents today", value: todayLogs.filter(isAccident).length });
+      break;
+    }
+    case "food": {
+      const refused = todayLogs.filter((log) => logValue(log, "Amount eaten") === "none").length;
+      if (last) stats.push({ label: "Last meal", value: timeOf(last), format: "time" });
+      stats.push({ label: "Meals today", value: todayLogs.length });
+      if (refused > 0) stats.push({ label: "Refused", value: refused });
+      break;
+    }
+    case "water": {
+      if (last) stats.push({ label: "Last drink", value: timeOf(last), format: "time" });
+      stats.push({ label: "Times today", value: todayLogs.length });
+      break;
+    }
+    case "play": {
+      const minutes = durationTotal(todayLogs);
+      if (last) stats.push({ label: "Last play", value: timeOf(last), format: "time" });
+      stats.push({ label: "Sessions today", value: todayLogs.length });
+      if (minutes > 0) stats.push({ label: "Minutes today", value: minutes, format: "duration" });
+      break;
+    }
+    case "training": {
+      const minutes = durationTotal(todayLogs);
+      if (last) stats.push({ label: "Last session", value: timeOf(last), format: "time" });
+      stats.push({ label: "Sessions today", value: todayLogs.length });
+      if (minutes > 0) stats.push({ label: "Minutes today", value: minutes, format: "duration" });
+      break;
+    }
+    case "nap": {
+      const lastDown = lastMatching((log) => logValue(log, "Event") === "down");
+      const lastWake = lastMatching((log) => logValue(log, "Event") === "wake");
+      const today = napStats(logs, dogId, [todayKey]);
+      if (lastDown) stats.push({ label: "Last down", value: timeOf(lastDown), format: "time" });
+      if (lastWake) stats.push({ label: "Last wake", value: timeOf(lastWake), format: "time" });
+      stats.push({ label: "Naps completed today", value: today.totalNaps });
+      if (today.byDay[0]?.totalMinutes) stats.push({ label: "Total sleep today", value: today.byDay[0].totalMinutes, format: "duration" });
+      break;
+    }
+    case "health": {
+      const lastType = last ? logValue(last, "Type") : null;
+      if (last) stats.push({ label: "Last record", value: timeOf(last), format: "time" });
+      if (lastType) stats.push({ label: "Type", value: lastType });
+      stats.push({ label: "Records today", value: todayLogs.length });
+      break;
+    }
+  }
+
+  return stats;
+}
+
+/** Optional value filter for a Quick log field — e.g. only "poo"/"both" potty logs
+ * when measuring food-to-poop gaps rather than every potty break. */
+export type QuickLogValueFilter = { field: string; values: string[] };
+
+function matchesValueFilter(log: ItemLog, filter?: QuickLogValueFilter): boolean {
+  if (!filter) return true;
+  const value = logValue(log, filter.field);
+  return value !== null && filter.values.includes(value);
+}
+
+/** How long after a `fromKind` event (water, food) the nearest **preceding** same-day
+ * `fromKind` log sits before a `toKind` event (potty). Generalizes `pottyIntervals`'s
+ * within-day-gap logic across two different kinds instead of one — "how long after she
+ * drinks does she need to go" is the same shape of question as "how long between potty
+ * breaks", just measured across two logs instead of two of the same one. Returns the
+ * same shape `pottyIntervals` does so it drops into the same `AppMetric`/`Sparkline`
+ * rendering with no new UI pattern. */
+export function crossKindIntervals(
+  logs: ItemLog[],
+  fromKind: QuickLogKind,
+  toKind: QuickLogKind,
+  dogId: string,
+  dateKeys: string[],
+  toValueFilter?: QuickLogValueFilter,
+): PottyIntervalStats {
+  const byDay = dateKeys.map((dateKey) => {
+    const fromLogs = logsForHistory(logs, fromKind, [dateKey], dogId);
+    const toLogs = logsForHistory(logs, toKind, [dateKey], dogId).filter((log) => matchesValueFilter(log, toValueFilter));
+    const gaps: number[] = [];
+    toLogs.forEach((toLog) => {
+      const toTime = new Date(toLog.happenedAt ?? toLog.loggedAt).getTime();
+      // Nearest preceding fromKind log same day — the most recent water/food before
+      // this potty break, not just the day's first one.
+      let nearest: number | null = null;
+      fromLogs.forEach((fromLog) => {
+        const fromTime = new Date(fromLog.happenedAt ?? fromLog.loggedAt).getTime();
+        if (fromTime <= toTime && (nearest === null || fromTime > nearest)) nearest = fromTime;
+      });
+      if (nearest !== null) gaps.push(Math.round((toTime - nearest) / 60000));
+    });
+    return {
+      dateKey,
+      averageMinutes: gaps.length > 0 ? Math.round(gaps.reduce((sum, gap) => sum + gap, 0) / gaps.length) : null,
+      breaks: toLogs.length,
+      gaps,
+    };
+  });
+
+  const allGaps = byDay.flatMap((day) => day.gaps);
+  return {
+    averageMinutes: allGaps.length > 0 ? Math.round(allGaps.reduce((sum, gap) => sum + gap, 0) / allGaps.length) : null,
+    longestMinutes: allGaps.length > 0 ? Math.max(...allGaps) : null,
+    byDay: byDay.map(({ dateKey, averageMinutes, breaks }) => ({ dateKey, averageMinutes, breaks })),
+  };
+}
+
+export type TimeOfDayBucket = { label: string; startHour: number; endHour: number; count: number };
+
+const TIME_OF_DAY_BUCKETS: { label: string; startHour: number; endHour: number }[] = [
+  { label: "12–4am", startHour: 0, endHour: 4 },
+  { label: "4–8am", startHour: 4, endHour: 8 },
+  { label: "8am–12pm", startHour: 8, endHour: 12 },
+  { label: "12–4pm", startHour: 12, endHour: 16 },
+  { label: "4–8pm", startHour: 16, endHour: 20 },
+  { label: "8pm–12am", startHour: 20, endHour: 24 },
+];
+
+/** Which part of the day a kind of Quick log clusters in — "does potty mostly happen
+ * morning vs. evening" — bucketed into six 4-hour ranges rather than 24 single-hour
+ * bars, which would read as noise at only a handful of days of real data. */
+export function timeOfDayHistogram(
+  logs: ItemLog[],
+  kind: QuickLogKind,
+  dogId: string,
+  dateKeys: string[],
+  valueFilter?: QuickLogValueFilter,
+): TimeOfDayBucket[] {
+  const relevant = logsForHistory(logs, kind, dateKeys, dogId).filter((log) => matchesValueFilter(log, valueFilter));
+  return TIME_OF_DAY_BUCKETS.map((bucket) => ({
+    ...bucket,
+    count: relevant.filter((log) => {
+      const hour = new Date(log.happenedAt ?? log.loggedAt).getHours();
+      return hour >= bucket.startHour && hour < bucket.endHour;
+    }).length,
+  }));
+}
+
+export type NapSegment = {
+  /** ISO timestamp the nap started (the "down" log's `happenedAt`). */
+  startAt: string;
+  /** ISO timestamp it ended (the "wake" log's `happenedAt`). */
+  endAt: string;
+  durationMinutes: number;
+};
+
+export type NapDayStats = { dateKey: string; segments: NapSegment[]; totalMinutes: number };
+
+export type NapStats = {
+  averageDurationMinutes: number | null;
+  totalNaps: number;
+  napsPerDay: number | null;
+  /** Median hour-of-day (0-23) she goes down / wakes, across every logged segment. A
+   * simple heuristic (not circular-mean-adjusted) — good enough for "roughly what
+   * time", not meant to be exact for a bedtime that straddles midnight. */
+  typicalDownHour: number | null;
+  typicalWakeHour: number | null;
+  byDay: NapDayStats[];
+};
+
+function medianHour(hours: number[]): number | null {
+  if (hours.length === 0) return null;
+  const sorted = [...hours].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 === 0 ? Math.round((sorted[mid - 1] + sorted[mid]) / 2) : sorted[mid];
+}
+
+/** Pairs consecutive "down"→"wake" Nap Quick logs into real sleep segments. An
+ * unmatched trailing "down" (nap still in progress) is dropped — no end time exists
+ * yet to report. A repeated "down" before its "wake" is ignored (an accidental double
+ * tap), keeping the first. Segments are attributed to the day they *started*, even
+ * when the wake happens after midnight — "down at 9pm, up at 6am" is one entry for
+ * that evening, the way bedtime is normally described.
+ *
+ * `dogId` is optional (unlike `pottyIntervals`'s, which is always per-dog) so a
+ * household-wide caller — the Dashboard history modal's summary stats, which has no
+ * single dog to scope to — can ask "any dog" the same way `logsForHistory` already
+ * treats an omitted `dogId`. */
+export function napStats(logs: ItemLog[], dogId: string | undefined, dateKeys: string[]): NapStats {
+  // Widen the pull window one day back so a nap that started the evening before the
+  // visible range (and woke inside it) still has its "down" half to pair against,
+  // instead of showing an orphaned wake with nothing preceding it.
+  const lookbackKeys = dateKeys.length > 0 ? [toDateKey(addDays(parseLocalDate(dateKeys[0]), -1)), ...dateKeys] : dateKeys;
+  const napLogs = logsForHistory(logs, "nap", lookbackKeys, dogId);
+
+  const segments: NapSegment[] = [];
+  let pendingDown: ItemLog | null = null;
+  napLogs.forEach((log) => {
+    const event = logValue(log, "Event");
+    if (event === "down") {
+      if (!pendingDown) pendingDown = log;
+      return;
+    }
+    if (event === "wake" && pendingDown) {
+      const startAt = pendingDown.happenedAt ?? pendingDown.loggedAt;
+      const endAt = log.happenedAt ?? log.loggedAt;
+      const durationMinutes = Math.round((new Date(endAt).getTime() - new Date(startAt).getTime()) / 60000);
+      if (durationMinutes > 0) segments.push({ startAt, endAt, durationMinutes });
+      pendingDown = null;
+    }
+  });
+
+  const days = new Set(dateKeys);
+  const byDay: NapDayStats[] = dateKeys.map((dateKey) => {
+    const daySegments = segments.filter((segment) => toDateKey(new Date(segment.startAt)) === dateKey);
+    return { dateKey, segments: daySegments, totalMinutes: daySegments.reduce((sum, segment) => sum + segment.durationMinutes, 0) };
+  });
+
+  // Only count segments that actually start in the visible range for the rollups —
+  // the one-day lookback exists purely to complete a segment's *end*, not to smuggle
+  // in an extra day's naps.
+  const inRangeSegments = segments.filter((segment) => days.has(toDateKey(new Date(segment.startAt))));
+
+  return {
+    averageDurationMinutes:
+      inRangeSegments.length > 0
+        ? Math.round(inRangeSegments.reduce((sum, segment) => sum + segment.durationMinutes, 0) / inRangeSegments.length)
+        : null,
+    totalNaps: inRangeSegments.length,
+    napsPerDay: dateKeys.length > 0 ? Math.round((inRangeSegments.length / dateKeys.length) * 10) / 10 : null,
+    typicalDownHour: medianHour(inRangeSegments.map((segment) => new Date(segment.startAt).getHours())),
+    typicalWakeHour: medianHour(inRangeSegments.map((segment) => new Date(segment.endAt).getHours())),
+    byDay,
+  };
 }
 
 export type RoutineAdherence = {
@@ -924,6 +1221,63 @@ export function stepSessions(step: MilestoneStep, dogId: string): number {
   return step.sessionsByDog[dogId] ?? 0;
 }
 
+export type StepTrend = "improving" | "steady" | "declining" | "insufficient-data";
+
+export type StepTrendInfo = {
+  trend: StepTrend;
+  /** Average rating (1-5) over the most recent reps, rounded to one decimal. Null
+   * when there isn't enough history yet to say anything. */
+  recentAverage: number | null;
+  repsLogged: number;
+};
+
+const STEP_TREND_SAMPLE_SIZE = 3;
+const STEP_TREND_MIN_REPS = 4;
+const STEP_TREND_READY_THRESHOLD = 4;
+
+/** Rating trend for one milestone step, read from the actual Quick log history rather
+ * than the raw session count `sessionsRequired` gates on — "3 sessions" says nothing
+ * about whether those went well, steadily, or got worse, and a count that's too low
+ * for the skill looks identical to one that's plenty. Compares the average of the most
+ * recent reps against the reps before them; reports "insufficient-data" under a
+ * handful of logged reps rather than guessing off one or two points.
+ *
+ * Deliberately advisory only — nothing here auto-advances or auto-blocks a step. Same
+ * pattern as per-row checklist scoring elsewhere in this app: the point is to make a
+ * bad rep visible to a person, not to let the app decide for them. */
+export function stepProgressTrend(logs: ItemLog[], milestoneId: string, stepTitle: string, dogId: string): StepTrendInfo {
+  const reps = logs
+    .filter((log) => log.milestoneId === milestoneId)
+    .filter((log) => (log.advancedStepTitles ?? []).includes(stepTitle))
+    .filter((log) => log.dogIds.includes(dogId))
+    .filter((log) => typeof log.rating === "number")
+    .sort((a, b) => (a.happenedAt ?? a.loggedAt).localeCompare(b.happenedAt ?? b.loggedAt));
+
+  if (reps.length < STEP_TREND_MIN_REPS) {
+    return { trend: "insufficient-data", recentAverage: null, repsLogged: reps.length };
+  }
+
+  const recent = reps.slice(-STEP_TREND_SAMPLE_SIZE);
+  const prior = reps.slice(0, -STEP_TREND_SAMPLE_SIZE);
+  const average = (entries: ItemLog[]) => entries.reduce((sum, log) => sum + (log.rating ?? 0), 0) / entries.length;
+  const recentAverage = average(recent);
+  const delta = recentAverage - average(prior);
+  const trend: StepTrend = delta >= 0.5 ? "improving" : delta <= -0.5 ? "declining" : "steady";
+  return { trend, recentAverage: Math.round(recentAverage * 10) / 10, repsLogged: reps.length };
+}
+
+/** Plain-language readiness note for a step, or null when there's nothing worth
+ * saying yet (count not met, or not enough rated reps to have an opinion). Doesn't
+ * replace the sessions-required count — sits next to it as a second, independent
+ * signal Andrew/Bree can weigh however they want. */
+export function stepReadinessNote(sessionsMet: boolean, trendInfo: StepTrendInfo): string | null {
+  if (!sessionsMet || trendInfo.trend === "insufficient-data" || trendInfo.recentAverage === null) return null;
+  if (trendInfo.trend === "declining" || trendInfo.recentAverage < STEP_TREND_READY_THRESHOLD) {
+    return `Hit the count, but recent scores are ${trendInfo.trend === "declining" ? "slipping" : "still low"} (avg ${trendInfo.recentAverage}/5)`;
+  }
+  return `Ready — recent scores ${trendInfo.trend === "improving" ? "improving" : "holding steady"} (avg ${trendInfo.recentAverage}/5)`;
+}
+
 /** The dogs a milestone actually tracks. An empty `dogIds` means household-wide, in
  * which case every dog passed in counts. */
 export function milestoneDogs(milestone: Milestone, allDogIds: string[]): string[] {
@@ -989,6 +1343,14 @@ export function resolveDependencies(milestone: Milestone, allMilestones: Milesto
     if (!applies) return { id: dep.id, title: dep.title, met: true, progress: 100 };
     return { id: dep.id, title: dep.title, met: isMilestoneComplete(dep, dogId), progress: milestoneProgress(dep, dogId) };
   });
+}
+
+/** Milestones that directly list this one as a dependency — not transitive, just the
+ * immediate "what comes next" list. Finishing this milestone doesn't guarantee those
+ * are open (they may have other prerequisites too), only that this was one of theirs —
+ * label it as "also needed for", not "unlocks", wherever it's shown. */
+export function directDependents(milestone: Milestone, allMilestones: Milestone[]): Milestone[] {
+  return allMilestones.filter((entry) => entry.dependencies.includes(milestone.id));
 }
 
 export function milestoneStatusFor(milestone: Milestone, allMilestones: Milestone[], dogId: string): MilestoneStatus {
@@ -1576,6 +1938,8 @@ export function computeNotifications(
         detail: `Essential item assigned at ${item.startTime ?? "no set time"}.`,
         date: now.toISOString(),
         severity: "warning",
+        itemId: item.id,
+        occurrenceDate: todayKey,
       });
     }
   });
@@ -1592,6 +1956,8 @@ export function computeNotifications(
         detail: `${item.category} was due ${itemDate.toLocaleDateString()}.`,
         date: item.date,
         severity: "critical",
+        itemId: item.id,
+        occurrenceDate: item.date,
       });
     } else if (daysAway <= 3) {
       notifications.push({
@@ -1601,6 +1967,8 @@ export function computeNotifications(
         detail: `${item.category} scheduled ${itemDate.toLocaleDateString()}.`,
         date: item.date,
         severity: "info",
+        itemId: item.id,
+        occurrenceDate: item.date,
       });
     }
   });
@@ -1615,6 +1983,7 @@ export function computeNotifications(
         detail: "All prerequisites are now met.",
         date: now.toISOString(),
         severity: "info",
+        milestoneId: milestone.id,
       });
     }
   });
@@ -1638,6 +2007,8 @@ export function computeNotifications(
         detail: `${formatDate(dateKey)} needs more coverage than ${needing} ${needing.includes("&") ? "have" : "has"} proven they can handle — confirm a sitter is arranged.`,
         date: dateKey,
         severity: "warning",
+        itemId: event.id,
+        occurrenceDate: dateKey,
       });
     });
   });
