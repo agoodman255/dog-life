@@ -639,8 +639,7 @@ export function DashboardView() {
                   <p className="eyebrow">{dogs.items.length > 1 ? `Next for ${dog.name}` : "Work on next"}</p>
                   <strong>{focus.stepTitle}</strong>
                   <p className="small">
-                    {focus.milestoneTitle} · {focus.completedSessions}/{focus.sessionsRequired} sessions ·{" "}
-                    {focus.successCriteria}
+                    {focus.milestoneTitle} · practiced {focus.completedSessions}× · {focus.successCriteria}
                   </p>
                 </div>
                 <button

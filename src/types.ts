@@ -192,6 +192,11 @@ export type ItemLog = {
    * reasons: deleting the log rolls exactly these back, and the ingest pass wants to
    * know which steps were actually practised, not just which milestone. */
   advancedStepTitles?: string[];
+  /** The trainer's explicit "met the criteria this time, or not yet" judgment per
+   * ticked step — this is what actually moves `gatePassedByDog`, not the rating.
+   * Each entry snapshots every tagged dog's gate value *before* this log applied, so
+   * deleting or editing the log can restore it exactly rather than guessing. */
+  stepOutcomes?: LoggedStepOutcome[];
   /** ISO timestamp set by the review-logs skill once it has folded this entry into
    * the dog record / milestones / docs. Absent = not yet ingested, so re-runs stay
    * incremental instead of re-reading the whole history. */
@@ -220,8 +225,13 @@ export type QuickLogInput = {
   /** Training only: the milestone picked as the training type. */
   milestoneId?: string;
   /** Training only: which of that milestone's steps were actually worked through.
-   * Each one advances that step's `completedSessions` by exactly one. */
+   * Each one advances that step's practice count (`sessionsByDog`) by exactly one. */
   completedStepTitles: string[];
+  /** Training only: the trainer's met/not-yet judgment for each of
+   * `completedStepTitles` — required for every ticked step (the form won't submit
+   * without one). The store snapshots `previousGatePassedByDog` when it builds the
+   * stored log; the form only needs to say what was judged. */
+  stepOutcomes?: { title: string; outcome: StepOutcome }[];
   /** Training only, alone-time type: also written as an `AloneTimeLog` so the
    * readiness math keeps seeing it. */
   aloneTimeMinutes?: number;
@@ -236,7 +246,7 @@ export type QuickLogDogResult = {
     title: string;
     progress: number;
     completed: boolean;
-    advancedSteps: { title: string; completedSessions: number; sessionsRequired: number }[];
+    advancedSteps: { title: string; completedSessions: number; sessionsRequired: number; passed: boolean }[];
   };
   /** Milestones locked for this dog before the entry and unlocked for them after. */
   unlocked: { id: string; title: string }[];
@@ -492,17 +502,46 @@ export type TrainingSource = {
   publisher: string;
 };
 
+/** A trainer's judgment on one ticked step, captured with the session that produced
+ * it — not a mood score, a specific answer to "did this session meet the step's
+ * `successCriteria`?" */
+export type StepOutcome = "met" | "not-yet";
+
+export type LoggedStepOutcome = {
+  title: string;
+  outcome: StepOutcome;
+  /** Each tagged dog's `gatePassedByDog` value immediately before this entry
+   * applied. `null` means no explicit judgment existed yet for that dog (the
+   * grandfather fallback to the old count-based rule was in effect) — distinct from
+   * `false`, which means an earlier session explicitly said "not yet." Rollback
+   * restores this exactly: deletes the key on `null`, sets it back on a boolean. */
+  previousGatePassedByDog: Record<string, boolean | null>;
+};
+
 export type MilestoneStep = {
   title: string;
   successCriteria: string;
+  /** Kept as a soft reference number (often already spelled out in
+   * `successCriteria`, e.g. "8 of 10 reps") — no longer the completion gate. See
+   * `gatePassedByDog`. */
   sessionsRequired: number;
-  /** Sessions logged per dog, keyed by dog id. Replaced a single shared
-   * `completedSessions` counter (2026-07-27), which forced every dog on a milestone
-   * to share one number — an adult proofing a known cue and a puppy meeting it for
-   * the first time are not at the same place, and averaging them told you nothing.
-   * A missing key means no sessions logged for that dog; read it through
-   * `stepSessions` rather than indexing directly. */
+  /** Times practiced per dog, keyed by dog id — informational now (feeds the
+   * practice tile: "worked on 4 times"), not the completion signal. A missing key
+   * means no sessions logged for that dog; read it through `stepSessions` rather
+   * than indexing directly. */
   sessionsByDog: Record<string, number>;
+  /** Whether a trainer has explicitly confirmed this step's `successCriteria` was
+   * met, per dog — the real completion signal (2026-08-09), replacing "sessions
+   * logged >= sessionsRequired". A session can score well without meeting the
+   * specific advancement bar, and a step that already passed can regress if a
+   * later session doesn't meet it anymore — this can go from true back to false,
+   * unlike a monotonic counter. A missing key means no explicit judgment has ever
+   * been logged for that dog; read it through `stepGatePassed` (utils.ts), which
+   * falls back to the old count-based rule for steps that predate this field so
+   * nothing already-completed looks regressed. Optional (not just "usually empty")
+   * so every existing seed step literal in data.ts doesn't need a mechanical edit —
+   * an absent map behaves exactly like an empty one everywhere it's read. */
+  gatePassedByDog?: Record<string, boolean>;
 };
 
 export type MilestoneStatus = "completed" | "current" | "locked" | "delayed" | "skipped";

@@ -582,17 +582,30 @@ main {
   font-size: 0.9rem;
 }
 
-/* Readiness note (stepProgressTrend): a second, advisory signal next to the raw
-   session count — green-ish "ready" reads as an extension of the done dot, amber
-   "caution" flags a count that's met but scores that are flat/declining. Never a hard
-   block, just a color difference. */
-.step-readiness-note {
+/* Practice tile (stepPracticeStats, 2026-08-09): times practiced / latest / average
+   score, replacing the old fixed "N/M sessions" fraction now that a raw count isn't
+   the completion gate any more. ".passed" picks up the same teal the done dot uses,
+   so the two read as one signal. */
+.step-practice-tile {
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+
+.step-practice-tile.passed {
   color: var(--teal);
   font-weight: 600;
 }
 
-.step-readiness-note.caution {
+/* Met/not-yet judgment per ticked step in the Quick log form — the thing that
+   actually moves a step's gate. */
+.quick-log-step-outcome {
+  margin-top: 6px;
+}
+
+.quick-log-regression-warning {
   color: var(--gold);
+  font-weight: 600;
+  margin: 4px 0 0;
 }
 
 .milestone-dependents {
