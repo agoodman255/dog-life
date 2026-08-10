@@ -36,6 +36,7 @@ import {
   ItemOccurrence,
   JournalEntry,
   LogFieldValue,
+  LoggedStepOutcome,
   Meal,
   Milestone,
   Person,
@@ -48,6 +49,7 @@ import {
 } from "./types";
 import {
   adjustStepSessions,
+  applyStepOutcomes,
   buildDefaultChecklist,
   computeMilestoneStatus,
   isMilestoneComplete,
@@ -57,6 +59,8 @@ import {
   nextTrainingFocus,
   resolveChecklistDefs,
   resolveDependencies,
+  snapshotGatePassedByDog,
+  stepGatePassed,
   stepSessions,
 } from "./utils";
 
@@ -610,10 +614,15 @@ function useDataStore() {
 
     // Rolled back only for the dogs the entry was logged against — a session logged
     // for Mara must not take anything off Griz's count.
-    const withRolledBackSteps: Milestone = {
-      ...milestone,
-      steps: adjustStepSessions(milestone.steps, log.advancedStepTitles, log.dogIds, -1),
-    };
+    let rolledBackSteps = adjustStepSessions(milestone.steps, log.advancedStepTitles, log.dogIds, -1);
+    // Also undo whatever this entry's trainer judgments did to gatePassedByDog,
+    // restoring each dog's exact prior value (or clearing it back to "no explicit
+    // judgment" — see applyStepOutcomes) rather than just leaving the gate as this
+    // log left it.
+    if (log.stepOutcomes && log.stepOutcomes.length > 0) {
+      rolledBackSteps = applyStepOutcomes(rolledBackSteps, log.stepOutcomes, log.dogIds, true);
+    }
+    const withRolledBackSteps: Milestone = { ...milestone, steps: rolledBackSteps };
     // Recompute the status rather than carrying the old one into the projection below.
     // `resolveDependencies` treats a milestone as met if its steps are done — so a
     // stale "completed" left on the rolled-back milestone would keep every dependent
@@ -846,13 +855,18 @@ function useDataStore() {
     targetMilestone: Milestone | undefined,
     completedStepTitles: string[],
     dogIds: string[],
+    stepOutcomes: LoggedStepOutcome[] | undefined,
   ): Promise<QuickLogResult> {
     if (!targetMilestone || completedStepTitles.length === 0 || dogIds.length === 0) return { perDog: [] };
 
-    const nextMilestone: Milestone = {
-      ...targetMilestone,
-      steps: adjustStepSessions(targetMilestone.steps, completedStepTitles, dogIds, 1),
-    };
+    let nextSteps = adjustStepSessions(targetMilestone.steps, completedStepTitles, dogIds, 1);
+    // The trainer's met/not-yet judgments are what actually move gatePassedByDog —
+    // separate from the practice count above, and the only thing that can regress a
+    // step that had already passed.
+    if (stepOutcomes && stepOutcomes.length > 0) {
+      nextSteps = applyStepOutcomes(nextSteps, stepOutcomes, dogIds, false);
+    }
+    const nextMilestone: Milestone = { ...targetMilestone, steps: nextSteps };
 
     const saved = await milestones.update(targetMilestone.id, { steps: nextMilestone.steps });
     if (!saved) return { perDog: [] };
@@ -888,6 +902,7 @@ function useDataStore() {
               title: step.title,
               completedSessions: stepSessions(step, dogId),
               sessionsRequired: step.sessionsRequired,
+              passed: stepGatePassed(step, dogId),
             })),
         },
       })),
@@ -902,6 +917,21 @@ function useDataStore() {
   function buildQuickLogRow(entry: QuickLogInput): ItemLog {
     const milestone = entry.milestoneId ? milestones.items.find((item) => item.id === entry.milestoneId) : undefined;
     const advancing = !!milestone && entry.completedStepTitles.length > 0;
+    // Snapshot each judged step's current gate value *before* anything mutates —
+    // this runs ahead of the milestones.update() that advanceMilestoneAndReport
+    // does, so milestones.items here is still the true "before" state. Stored on
+    // the log itself so a later delete/edit can restore it exactly.
+    const stepOutcomes: LoggedStepOutcome[] | undefined =
+      milestone && entry.stepOutcomes && entry.stepOutcomes.length > 0
+        ? entry.stepOutcomes.map((judged) => {
+            const step = milestone.steps.find((candidate) => candidate.title === judged.title);
+            return {
+              title: judged.title,
+              outcome: judged.outcome,
+              previousGatePassedByDog: step ? snapshotGatePassedByDog(step, entry.dogIds) : {},
+            };
+          })
+        : undefined;
     return {
       id: makeId("log"),
       loggedAt: new Date().toISOString(),
@@ -919,6 +949,7 @@ function useDataStore() {
       rating: entry.rating,
       milestoneId: entry.milestoneId,
       advancedStepTitles: advancing ? entry.completedStepTitles : undefined,
+      stepOutcomes,
     };
   }
 
@@ -949,7 +980,7 @@ function useDataStore() {
       });
     }
 
-    return advanceMilestoneAndReport(milestones.items, milestone, entry.completedStepTitles, entry.dogIds);
+    return advanceMilestoneAndReport(milestones.items, milestone, entry.completedStepTitles, entry.dogIds, log.stepOutcomes);
   }
 
   /** Same submission as addQuickLog, but for grouped entries that write more than one
@@ -1001,11 +1032,14 @@ function useDataStore() {
         ),
     );
 
+    // Grouped from `logs`, not `entries` — the built rows already carry each
+    // entry's snapshotted `stepOutcomes`, so this is the one place with everything
+    // `advanceMilestoneAndReport` needs without re-deriving it.
     const order: (string | undefined)[] = [];
-    const byMilestone = new Map<string | undefined, QuickLogInput[]>();
-    entries.forEach((entry) => {
-      if (!byMilestone.has(entry.milestoneId)) order.push(entry.milestoneId);
-      byMilestone.set(entry.milestoneId, [...(byMilestone.get(entry.milestoneId) ?? []), entry]);
+    const byMilestone = new Map<string | undefined, ItemLog[]>();
+    logs.forEach((log) => {
+      if (!byMilestone.has(log.milestoneId)) order.push(log.milestoneId);
+      byMilestone.set(log.milestoneId, [...(byMilestone.get(log.milestoneId) ?? []), log]);
     });
 
     let baseline = milestones.items;
@@ -1013,12 +1047,17 @@ function useDataStore() {
     for (const milestoneId of order) {
       const group = byMilestone.get(milestoneId)!;
       const targetMilestone = milestoneId ? baseline.find((item) => item.id === milestoneId) : undefined;
-      const dogIds = group.flatMap((entry) => entry.dogIds);
-      const completedStepTitles = group[0].completedStepTitles;
-      const result = await advanceMilestoneAndReport(baseline, targetMilestone, completedStepTitles, dogIds);
+      const dogIds = group.flatMap((log) => log.dogIds);
+      const completedStepTitles = group[0].advancedStepTitles ?? [];
+      const stepOutcomes = group[0].stepOutcomes;
+      const result = await advanceMilestoneAndReport(baseline, targetMilestone, completedStepTitles, dogIds, stepOutcomes);
       perDog.push(...result.perDog);
       if (targetMilestone && completedStepTitles.length > 0 && dogIds.length > 0) {
-        const nextMilestone: Milestone = { ...targetMilestone, steps: adjustStepSessions(targetMilestone.steps, completedStepTitles, dogIds, 1) };
+        let nextSteps = adjustStepSessions(targetMilestone.steps, completedStepTitles, dogIds, 1);
+        if (stepOutcomes && stepOutcomes.length > 0) {
+          nextSteps = applyStepOutcomes(nextSteps, stepOutcomes, dogIds, false);
+        }
+        const nextMilestone: Milestone = { ...targetMilestone, steps: nextSteps };
         baseline = baseline.map((item) => (item.id === nextMilestone.id ? nextMilestone : item));
       }
     }
@@ -1043,6 +1082,19 @@ function useDataStore() {
     const targetMilestone = rolledBack ?? (entry.milestoneId ? milestones.items.find((item) => item.id === entry.milestoneId) : undefined);
     const baseMilestones = rolledBack ? milestones.items.map((item) => (item.id === rolledBack.id ? rolledBack : item)) : milestones.items;
     const advancing = !!targetMilestone && entry.completedStepTitles.length > 0;
+    // Snapshotted against `targetMilestone` — the just-rolled-back state, i.e.
+    // exactly the "before this edit's judgment" baseline a fresh log would use.
+    const stepOutcomes: LoggedStepOutcome[] | undefined =
+      targetMilestone && entry.stepOutcomes && entry.stepOutcomes.length > 0
+        ? entry.stepOutcomes.map((judged) => {
+            const step = targetMilestone.steps.find((candidate) => candidate.title === judged.title);
+            return {
+              title: judged.title,
+              outcome: judged.outcome,
+              previousGatePassedByDog: step ? snapshotGatePassedByDog(step, entry.dogIds) : {},
+            };
+          })
+        : undefined;
 
     const patch = {
       text: entry.notes,
@@ -1051,6 +1103,7 @@ function useDataStore() {
       rating: entry.rating,
       milestoneId: entry.milestoneId,
       advancedStepTitles: advancing ? entry.completedStepTitles : undefined,
+      stepOutcomes,
       // Which slot the entry counts toward is editable — that's how you correct a
       // wrongly-confirmed match, or attach an entry you'd first logged as unscheduled.
       itemId: entry.itemId,
@@ -1080,7 +1133,7 @@ function useDataStore() {
       });
     }
 
-    return advanceMilestoneAndReport(baseMilestones, targetMilestone, entry.completedStepTitles, entry.dogIds);
+    return advanceMilestoneAndReport(baseMilestones, targetMilestone, entry.completedStepTitles, entry.dogIds, stepOutcomes);
   }
 
   /** Undo a Quick log entirely. Rolls back anything it caused (see

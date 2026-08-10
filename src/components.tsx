@@ -14,10 +14,12 @@ import {
   ItemOccurrence,
   LogFieldValue,
   Milestone,
+  MilestoneStep,
   Person,
   QuickLogInput,
   QuickLogKind,
   QuickLogResult,
+  StepOutcome,
 } from "./types";
 import { MilestonePicker } from "./milestonePicker";
 import { formatInZone, isoToZonedParts, searchTimezones, zonedTimeToUtcIso, zoneLabel } from "./timezones";
@@ -46,8 +48,8 @@ import {
   isHealthItem,
   resolveDependencies,
   directDependents,
-  stepProgressTrend,
-  stepReadinessNote,
+  stepGatePassed,
+  stepPracticeStats,
   to12Hour,
 } from "./utils";
 
@@ -626,10 +628,55 @@ type AdditionalTrainingEntry = {
   id: string;
   trainingType: string;
   stepTitles: string[];
+  /** Met/not-yet judgment per ticked step, keyed by title — required before submit,
+   * same as the primary block's `stepOutcomes` state. */
+  stepOutcomes: Record<string, StepOutcome>;
   selections: Record<string, string | number | null>;
   rating: number | undefined;
   notes: string;
 };
+
+/** Met/not-yet judgment for one ticked step — the thing that actually moves a
+ * step's gate (`stepGatePassed`), separate from the session's overall 1-5 rating. A
+ * session can score well without meeting the specific advancement bar, so this is
+ * always its own explicit answer, never inferred from the rating.
+ *
+ * Flags the one case worth calling out before it happens rather than after: picking
+ * "Not yet" on a step that's already passed for one of the tagged dogs regresses it
+ * back to not-passed. */
+function StepOutcomePicker({
+  step,
+  dogIds,
+  fallbackDogIds,
+  value,
+  onChange,
+}: {
+  step: MilestoneStep;
+  dogIds: string[];
+  /** Dogs to check gate status against when none are explicitly selected yet —
+   * mirrors the step list's own dogIds-vs-milestone.dogIds fallback above it. */
+  fallbackDogIds: string[];
+  value: StepOutcome | undefined;
+  onChange: (outcome: StepOutcome) => void;
+}) {
+  const relevantDogIds = dogIds.length > 0 ? dogIds : fallbackDogIds;
+  const alreadyPassed = relevantDogIds.some((dogId) => stepGatePassed(step, dogId));
+  return (
+    <div className="quick-log-step-outcome">
+      <div className="subtabs" role="group" aria-label={`Met the criteria for ${step.title}?`}>
+        <button type="button" className={value === "met" ? "active" : ""} onClick={() => onChange("met")}>
+          Met it
+        </button>
+        <button type="button" className={value === "not-yet" ? "active" : ""} onClick={() => onChange("not-yet")}>
+          Not yet
+        </button>
+      </div>
+      {value === "not-yet" && alreadyPassed && (
+        <p className="small quick-log-regression-warning">Already passed — this marks it not-yet-met again.</p>
+      )}
+    </div>
+  );
+}
 
 /** The primary-selection-plus-sub-fields-plus-rating-plus-notes block, factored out
  * of `QuickLogForm` so it can render once (the shared, same-for-every-dog default)
@@ -836,6 +883,12 @@ export function QuickLogForm({
     return isAlone ? ALONE_TIME_TRAINING_ID : "";
   });
   const [stepTitles, setStepTitles] = useState<string[]>(() => editingLog?.advancedStepTitles ?? initialStepTitles ?? []);
+  // Met/not-yet judgment per ticked step — required before submit for every title in
+  // `stepTitles`. Seeded from the log being edited so re-opening one shows what was
+  // actually judged last time, not a blank slate.
+  const [stepOutcomes, setStepOutcomes] = useState<Record<string, StepOutcome>>(() =>
+    Object.fromEntries((editingLog?.stepOutcomes ?? []).map((entry) => [entry.title, entry.outcome])),
+  );
   const [rating, setRating] = useState<number | undefined>(editingLog?.rating);
   const [notes, setNotes] = useState(editingLog?.text ?? "");
   // When it actually happened, defaulted to now. Separate from when the row gets
@@ -882,7 +935,7 @@ export function QuickLogForm({
   function addAnotherTraining() {
     setAdditionalTraining((prev) => [
       ...prev,
-      { id: makeId("training-entry"), trainingType: "", stepTitles: [], selections: {}, rating: undefined, notes: "" },
+      { id: makeId("training-entry"), trainingType: "", stepTitles: [], stepOutcomes: {}, selections: {}, rating: undefined, notes: "" },
     ]);
   }
 
@@ -914,6 +967,7 @@ export function QuickLogForm({
     // Not seeded from `initialStepTitles` the way `resetAll` is: this also clears the
     // milestone, so keeping them would tick steps of something no longer selected.
     setStepTitles([]);
+    setStepOutcomes({});
     setRating(undefined);
     setAdditionalTraining([]);
     setError("");
@@ -923,6 +977,7 @@ export function QuickLogForm({
     setSelections({});
     setTrainingType(initialTrainingType ?? "");
     setStepTitles(initialStepTitles ?? []);
+    setStepOutcomes({});
     setRating(undefined);
     setNotes("");
     setAdditionalTraining([]);
@@ -1022,6 +1077,15 @@ export function QuickLogForm({
     return values;
   }
 
+  /** Ticked-step titles paired with their judged outcome, in the shape
+   * `QuickLogInput.stepOutcomes` wants. Submit already guarantees every title has an
+   * answer before this is called. */
+  function buildStepOutcomes(titles: string[], outcomes: Record<string, StepOutcome>): { title: string; outcome: StepOutcome }[] {
+    // Non-null: submit() already rejects a ticked title with no outcome before this
+    // is ever called.
+    return titles.map((title) => ({ title, outcome: outcomes[title]! }));
+  }
+
   async function submit() {
     if (submitting) return;
     if (dogIds.length === 0) return setError("Pick at least one dog.");
@@ -1041,6 +1105,13 @@ export function QuickLogForm({
       if (!spec.skipRating && !rating) return setError("Give it a 1-5 score.");
     }
 
+    // A ticked step needs its own met/not-yet answer — that's what actually moves
+    // the gate, so submit can't go through with a tick and no judgment attached.
+    if (kind === "training" && !isAloneTime) {
+      const missingOutcome = stepTitles.find((title) => !stepOutcomes[title]);
+      if (missingOutcome) return setError(`Say whether "${missingOutcome}" met its criteria this session.`);
+    }
+
     // Additional training entries with a milestone actually picked need their own
     // score, same as the primary block — an entry left blank (added, then abandoned)
     // is silently dropped below rather than blocking submission over it.
@@ -1048,6 +1119,8 @@ export function QuickLogForm({
     if (!perDogMode) {
       for (const entry of validAdditionalTraining) {
         if (!entry.rating) return setError(`Give "${milestones.items.find((item) => item.id === entry.trainingType)?.title}" a 1-5 score.`);
+        const missingOutcome = entry.stepTitles.find((title) => !entry.stepOutcomes[title]);
+        if (missingOutcome) return setError(`Say whether "${missingOutcome}" met its criteria this session.`);
       }
     }
 
@@ -1079,6 +1152,7 @@ export function QuickLogForm({
           notes: entry.notes.trim(),
           milestoneId,
           completedStepTitles,
+          stepOutcomes: buildStepOutcomes(completedStepTitles, stepOutcomes),
           aloneTimeMinutes: isAloneTime ? Number(entry.selections.Duration) : undefined,
         };
       });
@@ -1106,6 +1180,7 @@ export function QuickLogForm({
         notes: notes.trim(),
         milestoneId,
         completedStepTitles,
+        stepOutcomes: buildStepOutcomes(completedStepTitles, stepOutcomes),
       };
       const extraEntries: QuickLogInput[] = validAdditionalTraining.map((entry) => {
         const entryVisibleFields = spec.fields.filter((field) => quickLogFieldVisible(field, entry.selections));
@@ -1120,6 +1195,7 @@ export function QuickLogForm({
           notes: entry.notes.trim(),
           milestoneId: entry.trainingType,
           completedStepTitles: entry.stepTitles,
+          stepOutcomes: buildStepOutcomes(entry.stepTitles, entry.stepOutcomes),
         };
       });
       const outcome = await addQuickLogGroup([primaryEntry, ...extraEntries]);
@@ -1141,6 +1217,7 @@ export function QuickLogForm({
       notes: notes.trim(),
       milestoneId,
       completedStepTitles,
+      stepOutcomes: buildStepOutcomes(completedStepTitles, stepOutcomes),
       aloneTimeMinutes: isAloneTime ? Number(selections.Duration) : undefined,
     };
 
@@ -1190,8 +1267,7 @@ export function QuickLogForm({
                   <ul className="quick-log-step-progress">
                     {entry.milestone.advancedSteps.map((step) => (
                       <li key={step.title}>
-                        {step.title} — <strong>{step.completedSessions}/{step.sessionsRequired}</strong> sessions
-                        {step.completedSessions >= step.sessionsRequired && " ✓"}
+                        {step.title} — practiced {step.completedSessions}×{step.passed ? " · Passed ✓" : ""}
                       </li>
                     ))}
                   </ul>
@@ -1213,7 +1289,7 @@ export function QuickLogForm({
                     <p className="eyebrow">{showDogNames ? `Next for ${dogName}` : "Work on next"}</p>
                     <strong>{entry.nextFocus.stepTitle}</strong>
                     <p className="small">
-                      {entry.nextFocus.milestoneTitle} · {entry.nextFocus.completedSessions}/{entry.nextFocus.sessionsRequired} sessions
+                      {entry.nextFocus.milestoneTitle} · practiced {entry.nextFocus.completedSessions}×
                     </p>
                   </div>
                   <button
@@ -1228,6 +1304,7 @@ export function QuickLogForm({
                       setTrainingType(entry.nextFocus!.milestoneId);
                       setDogIds([entry.dogId]);
                       setStepTitles([]);
+                      setStepOutcomes({});
                       setSelections({});
                       setRating(undefined);
                       setNotes("");
@@ -1360,6 +1437,7 @@ export function QuickLogForm({
                 onChange={(id) => {
                   setTrainingType(id);
                   setStepTitles([]);
+                  setStepOutcomes({});
                 }}
               />
             </div>
@@ -1367,35 +1445,54 @@ export function QuickLogForm({
           {selectedMilestone && (
             <div className="form-field">
               Which steps did you work through?
-              <p className="small">Each one you tick counts a session toward that step, for each dog selected above.</p>
+              <p className="small">
+                Tick each one you worked on, then say whether this session met its criteria — that's what actually
+                advances it, not the tick alone.
+              </p>
               <div className="quick-log-steps">
-                {selectedMilestone.steps.map((step) => (
-                  <label key={step.title} className="quick-log-step">
-                    <input
-                      type="checkbox"
-                      checked={stepTitles.includes(step.title)}
-                      onChange={() =>
-                        setStepTitles((prev) =>
-                          prev.includes(step.title) ? prev.filter((entry) => entry !== step.title) : [...prev, step.title],
-                        )
-                      }
-                    />
-                    <span>
-                      <strong>{step.title}</strong>
-                      <small>
-                        {/* Counts are per dog, so show each selected dog's own tally rather
-                            than one number that would be true for neither of them. */}
-                        {(dogIds.length > 0 ? dogIds : selectedMilestone.dogIds)
-                          .map((dogId) => {
-                            const name = dogs.items.find((dog) => dog.id === dogId)?.name ?? "";
-                            return `${name} ${stepSessions(step, dogId)}/${step.sessionsRequired}`;
-                          })
-                          .join(" · ")}
-                      </small>
-                      <small>{step.successCriteria}</small>
-                    </span>
-                  </label>
-                ))}
+                {selectedMilestone.steps.map((step) => {
+                  const ticked = stepTitles.includes(step.title);
+                  return (
+                    <label key={step.title} className="quick-log-step">
+                      <input
+                        type="checkbox"
+                        checked={ticked}
+                        onChange={() => {
+                          setStepTitles((prev) => (ticked ? prev.filter((entry) => entry !== step.title) : [...prev, step.title]));
+                          if (ticked) {
+                            setStepOutcomes((prev) => {
+                              const { [step.title]: _removed, ...rest } = prev;
+                              return rest;
+                            });
+                          }
+                        }}
+                      />
+                      <span>
+                        <strong>{step.title}</strong>
+                        <small>
+                          {/* Practice count is per dog, so show each selected dog's own
+                              tally rather than one number true for neither of them. */}
+                          {(dogIds.length > 0 ? dogIds : selectedMilestone.dogIds)
+                            .map((dogId) => {
+                              const name = dogs.items.find((dog) => dog.id === dogId)?.name ?? "";
+                              return `${name} ${stepSessions(step, dogId)}× practiced${stepGatePassed(step, dogId) ? " · passed" : ""}`;
+                            })
+                            .join(" · ")}
+                        </small>
+                        <small>{step.successCriteria}</small>
+                        {ticked && (
+                          <StepOutcomePicker
+                            step={step}
+                            dogIds={dogIds}
+                            fallbackDogIds={selectedMilestone.dogIds}
+                            value={stepOutcomes[step.title]}
+                            onChange={(outcome) => setStepOutcomes((prev) => ({ ...prev, [step.title]: outcome }))}
+                          />
+                        )}
+                      </span>
+                    </label>
+                  );
+                })}
               </div>
             </div>
           )}
@@ -1437,40 +1534,60 @@ export function QuickLogForm({
                         dogIds={dogIds}
                         dogs={dogs.items}
                         value={entry.trainingType}
-                        onChange={(id) => updateAdditionalTraining(entry.id, { trainingType: id, stepTitles: [] })}
+                        onChange={(id) => updateAdditionalTraining(entry.id, { trainingType: id, stepTitles: [], stepOutcomes: {} })}
                       />
                     </div>
                     {entryMilestone && (
                       <div className="form-field">
                         Which steps did you work through?
                         <div className="quick-log-steps">
-                          {entryMilestone.steps.map((step) => (
-                            <label key={step.title} className="quick-log-step">
-                              <input
-                                type="checkbox"
-                                checked={entry.stepTitles.includes(step.title)}
-                                onChange={() =>
-                                  updateAdditionalTraining(entry.id, {
-                                    stepTitles: entry.stepTitles.includes(step.title)
+                          {entryMilestone.steps.map((step) => {
+                            const ticked = entry.stepTitles.includes(step.title);
+                            return (
+                              <label key={step.title} className="quick-log-step">
+                                <input
+                                  type="checkbox"
+                                  checked={ticked}
+                                  onChange={() => {
+                                    const nextTitles = ticked
                                       ? entry.stepTitles.filter((title) => title !== step.title)
-                                      : [...entry.stepTitles, step.title],
-                                  })
-                                }
-                              />
-                              <span>
-                                <strong>{step.title}</strong>
-                                <small>
-                                  {(dogIds.length > 0 ? dogIds : entryMilestone.dogIds)
-                                    .map((dogId) => {
-                                      const name = dogs.items.find((dog) => dog.id === dogId)?.name ?? "";
-                                      return `${name} ${stepSessions(step, dogId)}/${step.sessionsRequired}`;
-                                    })
-                                    .join(" · ")}
-                                </small>
-                                <small>{step.successCriteria}</small>
-                              </span>
-                            </label>
-                          ))}
+                                      : [...entry.stepTitles, step.title];
+                                    if (ticked) {
+                                      const { [step.title]: _removed, ...restOutcomes } = entry.stepOutcomes;
+                                      updateAdditionalTraining(entry.id, { stepTitles: nextTitles, stepOutcomes: restOutcomes });
+                                    } else {
+                                      updateAdditionalTraining(entry.id, { stepTitles: nextTitles });
+                                    }
+                                  }}
+                                />
+                                <span>
+                                  <strong>{step.title}</strong>
+                                  <small>
+                                    {(dogIds.length > 0 ? dogIds : entryMilestone.dogIds)
+                                      .map((dogId) => {
+                                        const name = dogs.items.find((dog) => dog.id === dogId)?.name ?? "";
+                                        return `${name} ${stepSessions(step, dogId)}× practiced${stepGatePassed(step, dogId) ? " · passed" : ""}`;
+                                      })
+                                      .join(" · ")}
+                                  </small>
+                                  <small>{step.successCriteria}</small>
+                                  {ticked && (
+                                    <StepOutcomePicker
+                                      step={step}
+                                      dogIds={dogIds}
+                                      fallbackDogIds={entryMilestone.dogIds}
+                                      value={entry.stepOutcomes[step.title]}
+                                      onChange={(outcome) =>
+                                        updateAdditionalTraining(entry.id, {
+                                          stepOutcomes: { ...entry.stepOutcomes, [step.title]: outcome },
+                                        })
+                                      }
+                                    />
+                                  )}
+                                </span>
+                              </label>
+                            );
+                          })}
                         </div>
                       </div>
                     )}
@@ -2584,7 +2701,7 @@ export function MilestoneCard({
   // Everyone else on this milestone, so you can see where the other dog sits without
   // switching the whole page over to them.
   const otherDogs = milestone.dogIds.filter((id) => id !== dogId);
-  const doneSteps = milestone.steps.filter((step) => stepSessions(step, dogId) >= step.sessionsRequired).length;
+  const doneSteps = milestone.steps.filter((step) => stepGatePassed(step, dogId)).length;
   // Not transitive — just "this was one of theirs" — so the label reads "also needed
   // for", never "unlocks", in case the other side has more than one prerequisite.
   const dependents = directDependents(milestone, milestones.items);
@@ -2642,23 +2759,25 @@ export function MilestoneCard({
           <p>{milestone.why}</p>
           <div className="steps">
             {milestone.steps.map((step) => {
-              const sessions = stepSessions(step, dogId);
-              const done = sessions >= step.sessionsRequired;
-              const trendInfo = stepProgressTrend(itemLogs.items, milestone.id, step.title, dogId);
-              const readinessNote = stepReadinessNote(done, trendInfo);
+              const passed = stepGatePassed(step, dogId);
+              const practice = stepPracticeStats(itemLogs.items, milestone.id, step, dogId);
               return (
                 <div className="step" key={step.title}>
-                  <span className={done ? "dot done" : "dot"} />
+                  <span className={passed ? "dot done" : "dot"} />
                   <div>
                     <strong>{step.title}</strong>
-                    <p>
-                      {step.successCriteria} · {sessions}/{step.sessionsRequired} sessions
+                    <p>{step.successCriteria}</p>
+                    {/* Times practiced / latest / average, not a fixed session count —
+                        the count alone never said whether it was ready to advance;
+                        whether a trainer confirmed the criteria (the dot) is what does. */}
+                    <p className={`step-practice-tile ${passed ? "passed" : ""}`}>
+                      {practice.timesPracticed > 0
+                        ? `Practiced ${practice.timesPracticed}× · latest ${practice.latestRating ?? "—"}/5 · avg ${practice.averageRating ?? "—"}/5`
+                        : "Not practiced yet"}
+                      {passed && " · Passed"}
                     </p>
-                    {readinessNote && (
-                      <p className={`step-readiness-note ${trendInfo.trend === "declining" ? "caution" : ""}`}>{readinessNote}</p>
-                    )}
                   </div>
-                  {!done && onQuickLog && (
+                  {onQuickLog && (
                     <button
                       className="icon-button small"
                       type="button"

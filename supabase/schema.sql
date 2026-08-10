@@ -538,6 +538,14 @@ alter table item_logs add column if not exists rating int;
 alter table item_logs add column if not exists milestone_id text references milestones (id) on delete set null;
 -- Which milestone steps the entry advanced. Deleting the log rolls exactly these back.
 alter table item_logs add column if not exists advanced_step_titles text[] not null default '{}';
+-- The trainer's explicit met/not-yet judgment per ticked step (2026-08-09) — what
+-- actually moves a step's gatePassedByDog, not the session's overall rating. Each
+-- array entry also snapshots every tagged dog's gate value from just before this log
+-- applied, so deleting or editing the log can restore it exactly. Nullable/additive:
+-- rows written before this existed just have no entry here, and every step they
+-- touch falls back to the old count-based gate rule (see stepGatePassed in
+-- src/utils.ts) rather than looking regressed.
+alter table item_logs add column if not exists step_outcomes jsonb;
 -- When the thing actually happened, as opposed to when the row was written. A 7:18
 -- potty break entered at 9pm is a 7:18 event; `logged_at` says 9pm and would sort it,
 -- match it, and chart it wrong. Backfilled from logged_at so old rows stay orderable.
