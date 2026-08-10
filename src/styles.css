@@ -1037,6 +1037,130 @@ textarea:focus-visible,
   border-color: var(--green);
 }
 
+/* Day view — Lanes: one column per dog/person, filterable. */
+.day-lanes-filter {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.day-lanes-chip {
+  display: inline-flex;
+  align-items: stretch;
+  border: 1.5px solid var(--line);
+  border-radius: 999px;
+  overflow: hidden;
+}
+
+.day-lanes-chip.off {
+  opacity: 0.5;
+}
+
+.day-lanes-chip button {
+  border: 0;
+  background: var(--paper);
+  color: var(--muted);
+  font-weight: 700;
+  padding: 6px 12px;
+  min-height: 34px;
+}
+
+.day-lanes-chip-only {
+  font-weight: 500 !important;
+  font-size: 0.78rem;
+  color: var(--muted) !important;
+  border-left: 1px solid var(--line) !important;
+  padding: 6px 10px !important;
+}
+
+.day-lanes-chip-reset {
+  border: 1.5px dashed var(--line);
+  background: transparent;
+  color: var(--muted);
+  border-radius: 999px;
+  padding: 6px 14px;
+  min-height: 34px;
+  font-weight: 700;
+}
+
+.day-lanes-empty {
+  color: var(--muted);
+  padding: 20px 0;
+}
+
+.day-lanes-wrap {
+  overflow-x: auto;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  margin-top: 12px;
+}
+
+.day-lanes-table {
+  border-collapse: collapse;
+  width: 100%;
+  min-width: 560px;
+  font-size: 0.88rem;
+}
+
+.day-lanes-table thead th {
+  text-align: left;
+  font-size: 0.72rem;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--line);
+  background: var(--soft);
+  position: sticky;
+  top: 0;
+}
+
+.day-lanes-table th.day-lanes-time-head {
+  color: var(--muted);
+}
+
+.day-lanes-table td {
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--line);
+  vertical-align: top;
+}
+
+.day-lanes-table tr:last-child td {
+  border-bottom: 0;
+}
+
+.day-lanes-time {
+  font-variant-numeric: tabular-nums;
+  font-size: 0.76rem;
+  color: var(--muted);
+  white-space: nowrap;
+  border-right: 1px solid var(--line);
+}
+
+.day-lanes-cell.free {
+  color: var(--muted);
+}
+
+.day-lanes-cell.busy {
+  font-weight: 700;
+}
+
+.day-lanes-cell-btn {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  color: inherit;
+  font-weight: 700;
+  text-align: left;
+  min-height: 0;
+  white-space: normal;
+}
+
+.day-lanes-cell-btn:hover {
+  text-decoration: underline;
+}
+
 .why-list {
   list-style: none;
   margin: 0 0 10px;

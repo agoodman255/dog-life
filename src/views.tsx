@@ -80,6 +80,7 @@ import {
   Location,
   Milestone,
   NotificationItem,
+  Person,
   QuickLogKind,
   Recurrence,
 } from "./types";
@@ -1167,6 +1168,177 @@ function agendaMetaLine(entry: AgendaItem, locations: Location[]): string {
   return "";
 }
 
+// --- Day "lanes" view — one column per dog and per household member, side by
+// side across the full day. Reuses AgendaItem (already computed for the other
+// two day-display modes) rather than fetching anything new: a person's lane is
+// whatever the agenda already says they're assignedTo or an attendee of; a
+// dog's lane is whatever already carries that dog in dogIds. No item, no
+// schedule change was needed to support this — see BACKLOG item 19.
+type DayLaneKind = "dog" | "person";
+type DayLaneDef = { id: string; name: string; color: string; kind: DayLaneKind };
+type DayLaneSegment = { start: number; end: number; label: string; free: boolean; entry?: AgendaItem };
+
+const LANE_WINDOW_START = 6 * 60; // 6:00 AM — widened automatically if something starts earlier
+const LANE_WINDOW_END = 22 * 60; // 10:00 PM — widened automatically if something runs later
+
+function laneRealSegments(lane: DayLaneDef, agenda: AgendaItem[]): DayLaneSegment[] {
+  const segs = agenda
+    .filter((entry) => entry.startMinutes !== null)
+    .filter((entry) =>
+      lane.kind === "dog"
+        ? (entry.item.dogIds ?? []).includes(lane.id)
+        : entry.assignedTo === lane.id || (entry.item.attendees ?? []).includes(lane.id),
+    )
+    .map((entry) => ({
+      start: Math.max(0, entry.startMinutes!),
+      end: Math.min(24 * 60, entry.startMinutes! + entry.durationMinutes),
+      label: entry.title,
+      free: false,
+      entry,
+    }))
+    .filter((seg) => seg.end > seg.start)
+    .sort((a, b) => a.start - b.start);
+  // Two genuinely overlapping items for the same lane (a double-booking) are real —
+  // this is a display, not a scheduler, so the earlier one is trimmed to make room
+  // rather than stacking cells.
+  for (let i = 0; i < segs.length - 1; i++) {
+    if (segs[i].end > segs[i + 1].start) segs[i].end = segs[i + 1].start;
+  }
+  return segs.filter((seg) => seg.end > seg.start);
+}
+
+function fillLaneGaps(real: DayLaneSegment[], windowStart: number, windowEnd: number, kind: DayLaneKind): DayLaneSegment[] {
+  const freeLabel = kind === "dog" ? "Free / unscheduled" : "Free";
+  const filled: DayLaneSegment[] = [];
+  let cursor = windowStart;
+  real.forEach((seg) => {
+    if (seg.start > cursor) filled.push({ start: cursor, end: seg.start, label: freeLabel, free: true });
+    filled.push(seg);
+    cursor = Math.max(cursor, seg.end);
+  });
+  if (cursor < windowEnd) filled.push({ start: cursor, end: windowEnd, label: freeLabel, free: true });
+  return filled;
+}
+
+function buildDayLanes(lanes: DayLaneDef[], agenda: AgendaItem[]) {
+  const realByLane = new Map<string, DayLaneSegment[]>();
+  let windowStart = LANE_WINDOW_START;
+  let windowEnd = LANE_WINDOW_END;
+  lanes.forEach((lane) => {
+    const real = laneRealSegments(lane, agenda);
+    realByLane.set(lane.id, real);
+    real.forEach((seg) => {
+      windowStart = Math.min(windowStart, seg.start);
+      windowEnd = Math.max(windowEnd, seg.end);
+    });
+  });
+  const segmentsByLane = new Map<string, DayLaneSegment[]>();
+  const boundarySet = new Set<number>([windowStart, windowEnd]);
+  lanes.forEach((lane) => {
+    const filled = fillLaneGaps(realByLane.get(lane.id) ?? [], windowStart, windowEnd, lane.kind);
+    segmentsByLane.set(lane.id, filled);
+    filled.forEach((seg) => {
+      boundarySet.add(seg.start);
+      boundarySet.add(seg.end);
+    });
+  });
+  const boundaries = Array.from(boundarySet).sort((a, b) => a - b);
+  return { boundaries, segmentsByLane };
+}
+
+function CalendarDayLanes({
+  agenda,
+  dogs,
+  people,
+  hiddenLaneIds,
+  onOpenItem,
+}: {
+  agenda: AgendaItem[];
+  dogs: Dog[];
+  people: Person[];
+  hiddenLaneIds: Set<string>;
+  onOpenItem: (item: Item, date: string) => void;
+}) {
+  const allLanes: DayLaneDef[] = [
+    ...dogs.map((dog) => ({ id: dog.id, name: dog.name, color: dog.color, kind: "dog" as const })),
+    ...people.map((person) => ({ id: person.id, name: person.name, color: person.color, kind: "person" as const })),
+  ];
+  const lanes = allLanes.filter((lane) => !hiddenLaneIds.has(lane.id));
+
+  if (lanes.length === 0) {
+    return <p className="day-lanes-empty">Every column is hidden — turn at least one back on above.</p>;
+  }
+
+  const { boundaries, segmentsByLane } = buildDayLanes(lanes, agenda);
+  const intervals = boundaries.slice(0, -1).map((start, i) => ({ start, end: boundaries[i + 1] }));
+
+  type CellPlan = { render: boolean; span: number; seg: DayLaneSegment | null };
+  const plans = new Map<string, CellPlan[]>();
+  lanes.forEach((lane) => {
+    const segs = segmentsByLane.get(lane.id) ?? [];
+    const owning = intervals.map((iv) => segs.find((seg) => seg.start <= iv.start && seg.end >= iv.end) ?? null);
+    const plan: CellPlan[] = new Array(owning.length);
+    let r = 0;
+    while (r < owning.length) {
+      const cur = owning[r];
+      let span = 1;
+      while (r + span < owning.length && owning[r + span] === cur) span++;
+      plan[r] = { render: true, span, seg: cur };
+      for (let j = 1; j < span; j++) plan[r + j] = { render: false, span: 0, seg: null };
+      r += span;
+    }
+    plans.set(lane.id, plan);
+  });
+
+  return (
+    <div className="day-lanes-wrap">
+      <table className="day-lanes-table">
+        <thead>
+          <tr>
+            <th className="day-lanes-time-head">Time</th>
+            {lanes.map((lane) => (
+              <th key={lane.id} style={{ color: lane.color }}>
+                {lane.name}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {intervals.map((iv, r) => (
+            <tr key={iv.start}>
+              <td className="day-lanes-time">{formatMinutes(iv.start)}</td>
+              {lanes.map((lane) => {
+                const cell = plans.get(lane.id)![r];
+                if (!cell.render) return null;
+                const seg = cell.seg;
+                if (!seg) {
+                  return <td key={lane.id} rowSpan={cell.span} className="day-lanes-cell free" />;
+                }
+                return (
+                  <td
+                    key={lane.id}
+                    rowSpan={cell.span}
+                    className={`day-lanes-cell ${seg.free ? "free" : "busy"}`}
+                    style={seg.free ? undefined : { background: `color-mix(in srgb, ${lane.color} 20%, var(--paper))`, boxShadow: `inset 3px 0 0 ${lane.color}` }}
+                  >
+                    {seg.free ? null : seg.entry ? (
+                      <button type="button" className="day-lanes-cell-btn" onClick={() => onOpenItem(seg.entry!.item, seg.entry!.date)}>
+                        {seg.label}
+                      </button>
+                    ) : (
+                      <span>{seg.label}</span>
+                    )}
+                  </td>
+                );
+              })}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
 function DeleteEventModal({
   event,
   occurrenceDate,
@@ -1350,6 +1522,7 @@ function CategoryFilterPicker({ selected, onChange }: { selected: Set<Category>;
 const viewerStorageKey = "dog-life-os-viewer";
 const dayDisplayStorageKey = "dog-life-os-day-display";
 const hideRoutinesStorageKey = "dog-life-os-hide-routines";
+const laneHiddenStorageKey = "dog-life-os-day-lanes-hidden";
 
 function loadViewerId(fallback: string): string {
   try {
@@ -1359,11 +1532,24 @@ function loadViewerId(fallback: string): string {
   }
 }
 
-function loadDayDisplay(): "full" | "condensed" {
+function loadDayDisplay(): "full" | "condensed" | "lanes" {
   try {
-    return localStorage.getItem(dayDisplayStorageKey) === "condensed" ? "condensed" : "full";
+    const stored = localStorage.getItem(dayDisplayStorageKey);
+    return stored === "condensed" || stored === "lanes" ? stored : "full";
   } catch {
     return "full";
+  }
+}
+
+// Stores which columns are turned OFF, not which are on — so a dog or person
+// added later shows up by default instead of staying invisible until someone
+// remembers to re-enable them.
+function loadHiddenLaneIds(): Set<string> {
+  try {
+    const raw = localStorage.getItem(laneHiddenStorageKey);
+    return raw ? new Set(JSON.parse(raw)) : new Set();
+  } catch {
+    return new Set();
   }
 }
 
@@ -1389,8 +1575,9 @@ export function CalendarView() {
   const [viewMode, setViewMode] = useState<"day" | "week" | "month" | "upcoming" | "milestones">("day");
   const [cursorDate, setCursorDate] = useState<Date>(() => new Date());
   const [viewerId, setViewerId] = useState<string>(() => loadViewerId(people.items[0]?.id ?? ""));
-  const [dayDisplay, setDayDisplay] = useState<"full" | "condensed">(loadDayDisplay);
+  const [dayDisplay, setDayDisplay] = useState<"full" | "condensed" | "lanes">(loadDayDisplay);
   const [hideRoutines, setHideRoutines] = useState<boolean>(loadHideRoutines);
+  const [hiddenLaneIds, setHiddenLaneIds] = useState<Set<string>>(loadHiddenLaneIds);
   const [filterMode, setFilterMode] = useState<"all" | "mine" | "other">("all");
   const [categoryFilter, setCategoryFilter] = useState<Set<Category>>(new Set());
   const [detailTask, setDetailTask] = useState<{ task: Item; date: string } | null>(null);
@@ -1420,6 +1607,29 @@ export function CalendarView() {
       // ignore
     }
   }, [hideRoutines]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(laneHiddenStorageKey, JSON.stringify(Array.from(hiddenLaneIds)));
+    } catch {
+      // ignore
+    }
+  }, [hiddenLaneIds]);
+
+  const allLaneIds = [...dogs.items.map((dog) => dog.id), ...people.items.map((person) => person.id)];
+  function toggleLane(id: string) {
+    setHiddenLaneIds((prev) => {
+      const next = new Set(prev);
+      next.has(id) ? next.delete(id) : next.add(id);
+      return next;
+    });
+  }
+  function showOnlyLane(id: string) {
+    setHiddenLaneIds(new Set(allLaneIds.filter((laneId) => laneId !== id)));
+  }
+  function showAllLanes() {
+    setHiddenLaneIds(new Set());
+  }
 
   function shouldDim(item: AgendaItem): boolean {
     if (filterMode === "all" || !item.assignedTo) return false;
@@ -1576,11 +1786,48 @@ export function CalendarView() {
           </div>
           {viewMode === "day" && (
             <div className="subtabs" role="group" aria-label="Day view display">
-              {(["full", "condensed"] as const).map((mode) => (
+              {(["full", "condensed", "lanes"] as const).map((mode) => (
                 <button key={mode} className={dayDisplay === mode ? "active" : ""} type="button" onClick={() => setDayDisplay(mode)}>
-                  {mode === "full" ? "Full" : "Condensed"}
+                  {mode === "full" ? "Full" : mode === "condensed" ? "Condensed" : "Lanes"}
                 </button>
               ))}
+            </div>
+          )}
+          {viewMode === "day" && dayDisplay === "lanes" && (
+            <div className="day-lanes-filter" role="group" aria-label="Which columns to show">
+              {dogs.items.map((dog) => (
+                <span key={dog.id} className={`day-lanes-chip ${hiddenLaneIds.has(dog.id) ? "off" : "on"}`} style={{ borderColor: dog.color }}>
+                  <button type="button" onClick={() => toggleLane(dog.id)} style={hiddenLaneIds.has(dog.id) ? undefined : { color: dog.color }}>
+                    {dog.name}
+                  </button>
+                  <button type="button" className="day-lanes-chip-only" onClick={() => showOnlyLane(dog.id)}>
+                    only
+                  </button>
+                </span>
+              ))}
+              {people.items.map((person) => (
+                <span
+                  key={person.id}
+                  className={`day-lanes-chip ${hiddenLaneIds.has(person.id) ? "off" : "on"}`}
+                  style={{ borderColor: person.color }}
+                >
+                  <button
+                    type="button"
+                    onClick={() => toggleLane(person.id)}
+                    style={hiddenLaneIds.has(person.id) ? undefined : { color: person.color }}
+                  >
+                    {person.name}
+                  </button>
+                  <button type="button" className="day-lanes-chip-only" onClick={() => showOnlyLane(person.id)}>
+                    only
+                  </button>
+                </span>
+              ))}
+              {hiddenLaneIds.size > 0 && (
+                <button type="button" className="day-lanes-chip-reset" onClick={showAllLanes}>
+                  Show all
+                </button>
+              )}
             </div>
           )}
           {/* Hiding is a display choice, not a delete: routines keep running, keep
@@ -1620,6 +1867,15 @@ export function CalendarView() {
               items={dayAgenda}
               locations={locations}
               shouldDim={shouldDim}
+              onOpenItem={(item, date) => setDetailTask({ task: item, date })}
+            />
+          )}
+          {viewMode === "day" && dayDisplay === "lanes" && (
+            <CalendarDayLanes
+              agenda={dayAgenda}
+              dogs={dogs.items}
+              people={people.items}
+              hiddenLaneIds={hiddenLaneIds}
               onOpenItem={(item, date) => setDetailTask({ task: item, date })}
             />
           )}
