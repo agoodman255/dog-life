@@ -1784,6 +1784,13 @@ export function ItemDetailModal({
   const [error, setError] = useState(false);
   const [deleteModalOpen, setDeleteModalOpen] = useState(false);
   const [dogsDraft, setDogsDraft] = useState<string[]>([]);
+  // A plain, always-visible preview of the checklist — same role it plays on the
+  // Dashboard's TaskCard: something to glance at and tick while deciding, not the
+  // record of what happened. The real, scored checklist is still `checklistDraft`,
+  // filled in at Finish time. Without this, seeing the checklist at all meant
+  // starting the item first or opening Edit — which is the actual bug being fixed
+  // here, not a missing feature.
+  const [checkedPreview, setCheckedPreview] = useState<Record<string, boolean>>({});
 
   const instance = getInstance(task.id, date);
   const state = instance?.state ?? "not_started";
@@ -2081,7 +2088,29 @@ export function ItemDetailModal({
           {location?.availability && <p className="small">{location.availability}</p>}
         </div>
 
-        <p>{task.notes}</p>
+        {task.notes && <p>{task.notes}</p>}
+
+        {task.checklist.length > 0 && (
+          <div className="task-detail-checklist">
+            <p className="eyebrow">Checklist</p>
+            <div className="checklist">
+              {task.checklist.map((item) => (
+                <label
+                  key={`${item.dogId ?? "all"}-${item.itemName}`}
+                  className={checkedPreview[item.itemName] ? "checked" : ""}
+                >
+                  <input
+                    type="checkbox"
+                    checked={!!checkedPreview[item.itemName]}
+                    onChange={() => setCheckedPreview((prev) => ({ ...prev, [item.itemName]: !prev[item.itemName] }))}
+                  />
+                  {item.dogId && <em className="checklist-dog-tag">{dogName(item.dogId)}</em>}
+                  {item.itemName}
+                </label>
+              ))}
+            </div>
+          </div>
+        )}
 
         {relatedMilestone && (
           <div className="task-detail-milestone">
@@ -2136,7 +2165,7 @@ export function ItemDetailModal({
         {activePanel === null && (task.requiresLog || quickLogKind) && (
           <div className="task-lifecycle-actions">
             <button className="primary-button" type="button" onClick={() => setActivePanel("log")}>
-              {quickLogKind ? `Log ${quickLogSpec(quickLogKind).label.toLowerCase()}` : "Log an entry"}
+              Log
             </button>
           </div>
         )}
