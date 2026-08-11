@@ -1004,20 +1004,14 @@ export function QuickLogForm({
     });
   }
 
-  // Two-tap kinds (currently just Nap): nothing left to fill in once the primary chip
-  // is answered — no sub-fields, no rating — so waiting for a separate Save tap would
-  // be a step that exists for every other kind's sake, not this one's. Fires once the
-  // primary value actually changes, after dog(s) are already picked (submit() itself
-  // guards the empty-dogIds case, so tapping the chip too early just surfaces that
-  // error instead of silently doing nothing).
-  const isTwoTapKind = spec.fields.length === 0 && !!spec.skipRating && kind !== "training";
-  useEffect(() => {
-    if (!isTwoTapKind || editingLog || perDogMode) return;
-    const primaryValue = selections[spec.primary.name];
-    if (primaryValue === null || primaryValue === undefined) return;
-    submit();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isTwoTapKind, selections[spec.primary.name]]);
+  // Two-tap kinds (currently just Nap) still skip the rating step below — "down" or
+  // "wake" isn't a subjective outcome to score. This used to also auto-submit the
+  // instant the primary chip was tapped, on the theory that nothing else was left to
+  // fill in. In practice that made the Notes field unreachable (the form was already
+  // gone by the time you could type into it) and turned a mis-tap — Down instead of
+  // Wake, or the reverse — into a committed log with no chance to correct it before
+  // saving. Tapping the chip now just selects it, same as every other kind; the
+  // existing Save button below is the actual submit.
 
   const visibleFields = spec.fields.filter((field) => quickLogFieldVisible(field, selections));
 

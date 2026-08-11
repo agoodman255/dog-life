@@ -315,10 +315,10 @@ export const QUICK_LOG_SPECS: QuickLogSpec[] = [
     notesPlaceholder: "Anything unusual — gulping, panting, dry gums…",
   },
   {
-    // Two-tap by design: open Nap, tap Down or Wake, done. Not a subjective outcome
-    // (skipRating) and nothing else to fill in (empty fields) — QuickLogForm auto-
-    // submits the moment the primary chip is tapped for any spec shaped like this,
-    // so logging a 2am wake-up doesn't demand a rating and a second Save tap.
+    // Not a subjective outcome (skipRating) — "down" or "wake" doesn't get a 1-5 score,
+    // so logging a 2am wake-up is just: open Nap, tap the event, add a note if there's
+    // one worth adding, Save. (Used to also auto-submit on the chip tap itself, which
+    // made the note below unreachable and a mis-tap unrecoverable — see QuickLogForm.)
     kind: "nap",
     label: "Nap",
     helperText: "Log \"Down\" when she goes to sleep and \"Wake\" when she gets up — pairs of these build the sleep timeline on the Health page.",
