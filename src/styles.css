@@ -1668,9 +1668,22 @@ textarea:focus-visible,
 
 /* Sized to its content — a full-width time field would read as the form's main
    question, and it's the one field you almost never touch. */
-.quick-log-time {
+.quick-log-time,
+.quick-log-date {
   width: auto;
   align-self: flex-start;
+}
+
+.quick-log-when-row {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.quick-log-backdated {
+  display: block;
+  margin-top: 4px;
+  color: var(--coral);
 }
 
 /* Takes the full row so it reads as a note about the grid below rather than as
@@ -2318,14 +2331,82 @@ textarea:focus-visible,
 
 /* Sleep block in the Daily Log History panel — its own metric grid plus a per-day
    strip of DayTimeline bars, visually set apart from the potty/food/water sections
-   above it with a top divider. */
-.daily-log-sleep {
+   above it with a top divider. Also used for the Overnight and Distributions blocks
+   in the same panel — same "its own grouped section" shape. */
+.daily-log-sleep,
+.daily-log-section {
   margin-top: 18px;
   padding-top: 18px;
   border-top: 1px solid var(--line);
   display: flex;
   flex-direction: column;
   gap: 12px;
+}
+
+.daily-log-daynight {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 16px;
+}
+
+.daily-log-daynight-col {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 14px;
+  background: var(--tint);
+}
+
+.daily-log-daynight-col .metric-grid {
+  margin-top: 8px;
+}
+
+.daily-log-hint {
+  margin: 10px 0 0;
+  color: var(--muted);
+  line-height: 1.4;
+}
+
+.distribution-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 16px;
+}
+
+.donut-chart {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.donut-chart svg {
+  flex: none;
+}
+
+.donut-legend {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 4px;
+  font-size: 0.86rem;
+}
+
+.donut-legend li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.donut-swatch {
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+  flex: none;
+}
+
+.time-of-day-kinds {
+  display: flex;
+  gap: 6px;
 }
 
 .day-timeline-list {

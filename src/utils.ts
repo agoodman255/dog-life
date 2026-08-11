@@ -944,6 +944,101 @@ export function napStats(logs: ItemLog[], dogId: string | undefined, dateKeys: s
   };
 }
 
+export type OvernightHoldStats = {
+  averageMinutes: number | null;
+  longestMinutes: number | null;
+  shortestMinutes: number | null;
+  /** dateKey is the morning the stretch ended on. */
+  byNight: { dateKey: string; minutes: number | null }[];
+};
+
+/** How long she holds it overnight — the gap `pottyIntervals` deliberately excludes
+ * from its own average ("the overnight gap says how long someone slept, not how long
+ * the dog can hold it"). This is that number, on its own: last potty break at/after
+ * `nightStartHour` on one day, to the first potty break the next day, however early
+ * or late that turns out to be. Together with `lastEventTimeByDay` for water, this is
+ * what answers "how late can the last drink be" — the two questions this data is
+ * actually being kept for. A night with no evening break logged after the cutoff, or
+ * no morning break at all, is skipped rather than guessed at. */
+export function overnightHoldStats(
+  logs: ItemLog[],
+  dogId: string,
+  dateKeys: string[],
+  // 4pm, not a literal bedtime — this only needs to rule out an obviously-daytime log
+  // (a lone lunchtime break on a day with a logging gap that evening) standing in for
+  // "the one before bed". A real last-potty-before-bed reliably lands well after this,
+  // whatever the household's actual bedtime is.
+  nightStartHour = 16,
+): OvernightHoldStats {
+  if (dateKeys.length === 0) return { averageMinutes: null, longestMinutes: null, shortestMinutes: null, byNight: [] };
+  const lookbackKeys = [toDateKey(addDays(parseLocalDate(dateKeys[0]), -1)), ...dateKeys];
+  // Ascending by happenedAt (logsForHistory's own order), which the filter/pop and
+  // find below both lean on to get "last of the evening" and "first of the morning".
+  const pottyLogs = logsForHistory(logs, "potty", lookbackKeys, dogId).filter((log) => logValue(log, "Type") !== "nothing");
+
+  const byNight = dateKeys.map((dateKey) => {
+    const eveningKey = toDateKey(addDays(parseLocalDate(dateKey), -1));
+    const lastEvening = pottyLogs
+      .filter((log) => {
+        const at = new Date(log.happenedAt ?? log.loggedAt);
+        return toDateKey(at) === eveningKey && at.getHours() >= nightStartHour;
+      })
+      .pop();
+    const firstMorning = pottyLogs.find((log) => toDateKey(new Date(log.happenedAt ?? log.loggedAt)) === dateKey);
+    if (!lastEvening || !firstMorning) return { dateKey, minutes: null };
+    const minutes = Math.round(
+      (new Date(firstMorning.happenedAt ?? firstMorning.loggedAt).getTime() -
+        new Date(lastEvening.happenedAt ?? lastEvening.loggedAt).getTime()) /
+        60000,
+    );
+    // A generous sanity cap (20h) rather than a hard day boundary — a missed evening
+    // log would otherwise masquerade as an implausibly long "hold" instead of just
+    // being absent data.
+    return { dateKey, minutes: minutes > 0 && minutes < 20 * 60 ? minutes : null };
+  });
+
+  const real = byNight.map((night) => night.minutes).filter((minutes): minutes is number => minutes !== null);
+  return {
+    averageMinutes: real.length > 0 ? Math.round(real.reduce((sum, minutes) => sum + minutes, 0) / real.length) : null,
+    longestMinutes: real.length > 0 ? Math.max(...real) : null,
+    shortestMinutes: real.length > 0 ? Math.min(...real) : null,
+    byNight,
+  };
+}
+
+export type LastEventTimeStats = {
+  /** Median minutes-past-midnight across days with at least one log — feed straight
+   * into `formatMinutes` for a "usually around 7:40 PM" readout. */
+  typicalMinutes: number | null;
+  /** The single latest it's actually happened — the number that matters more than the
+   * average when the question is "what's the latest this has ever run." */
+  latestMinutes: number | null;
+  byDay: { dateKey: string; minutesFromMidnight: number | null }[];
+};
+
+/** What time the last log of a kind lands each day — "how late is the last drink,
+ * how late is the last meal" — trended across days rather than just today's single
+ * instant (that's `quickLogTodayStats`). Works for any kind; water and food are the
+ * two that actually matter for a bedtime cutoff. */
+export function lastEventTimeByDay(logs: ItemLog[], kind: QuickLogKind, dogId: string, dateKeys: string[]): LastEventTimeStats {
+  const byDay = dateKeys.map((dateKey) => {
+    const dayLogs = logsForHistory(logs, kind, [dateKey], dogId);
+    const last = dayLogs[dayLogs.length - 1];
+    if (!last) return { dateKey, minutesFromMidnight: null };
+    const at = new Date(last.happenedAt ?? last.loggedAt);
+    return { dateKey, minutesFromMidnight: at.getHours() * 60 + at.getMinutes() };
+  });
+  const minutes = byDay.map((day) => day.minutesFromMidnight).filter((value): value is number => value !== null);
+  const sorted = [...minutes].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  const typicalMinutes = sorted.length === 0 ? null : sorted.length % 2 === 0 ? Math.round((sorted[mid - 1] + sorted[mid]) / 2) : sorted[mid];
+  return {
+    typicalMinutes,
+    latestMinutes: minutes.length > 0 ? Math.max(...minutes) : null,
+    byDay,
+  };
+}
+
 export type RoutineAdherence = {
   item: Item;
   /** Occurrences the schedule called for across the range. */

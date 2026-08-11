@@ -29,6 +29,7 @@ import {
   AppMetric,
   DayTimeline,
   DogProfile,
+  DonutChart,
   formationLabels,
   HumanProfile,
   MilestoneCard,
@@ -38,6 +39,7 @@ import {
   QUICK_LOG_ICONS,
   Sparkline,
   TaskCard,
+  TimeOfDayChart,
   ItemDetailModal,
   TimezonePicker,
 } from "./components";
@@ -94,8 +96,10 @@ import {
   fieldDistribution,
   formatDuration,
   isAccident,
+  lastEventTimeByDay,
   logsForHistory,
   napStats,
+  overnightHoldStats,
   pottyIntervals,
   quickLogTodayStats,
   routineAdherence,
@@ -2646,10 +2650,20 @@ export function JournalView() {
 function DailyLogHistory({ dogs, logs }: { dogs: Dog[]; logs: ItemLog[] }) {
   const [dogId, setDogId] = useState(() => dogs[0]?.id ?? "");
   const [days, setDays] = useState(30);
+  // Which kind the time-of-day chart is showing — potty, water, and food all cluster
+  // differently through the day, and the histogram itself is generic per-kind, so this
+  // is a filter rather than three separate charts competing for space.
+  const [timeOfDayKind, setTimeOfDayKind] = useState<QuickLogKind>("potty");
   const todayKey = toDateKey(new Date());
   const rangeKeys = dateKeysBetween(toDateKey(addDays(new Date(), -(days - 1))), todayKey);
 
+  // `pottyIntervals` deliberately measures within-day gaps only — the daytime
+  // question ("how often during the day") — and `overnightHoldStats` is the
+  // complementary overnight one ("how long can she hold it before the last drink has
+  // to cut off"). Reporting them side by side rather than blended is the actual fix
+  // for "day and night aren't the same question."
   const intervals = pottyIntervals(logs, dogId, rangeKeys);
+  const overnight = overnightHoldStats(logs, dogId, rangeKeys);
   const accidents = accidentTrend(logs, dogId, rangeKeys);
   const stool = fieldDistribution(logs, "potty", "Consistency", rangeKeys, dogId);
   const urine = fieldDistribution(logs, "potty", "Color", rangeKeys, dogId);
@@ -2662,7 +2676,9 @@ function DailyLogHistory({ dogs, logs }: { dogs: Dog[]; logs: ItemLog[] }) {
   // schedule (see BACKLOG item 12).
   const waterToPotty = crossKindIntervals(logs, "water", "potty", dogId, rangeKeys, { field: "Type", values: ["pee", "both"] });
   const foodToPoop = crossKindIntervals(logs, "food", "potty", dogId, rangeKeys, { field: "Type", values: ["poo", "both"] });
-  const pottyTimeOfDay = timeOfDayHistogram(logs, "potty", dogId, rangeKeys);
+  const lastWater = lastEventTimeByDay(logs, "water", dogId, rangeKeys);
+  const lastMeal = lastEventTimeByDay(logs, "food", dogId, rangeKeys);
+  const timeOfDay = timeOfDayHistogram(logs, timeOfDayKind, dogId, rangeKeys);
   const nap = napStats(logs, dogId, rangeKeys);
   const daysWithSleep = nap.byDay.filter((day) => day.totalMinutes > 0);
   const averageSleepMinutesPerLoggedDay =
@@ -2675,7 +2691,7 @@ function DailyLogHistory({ dogs, logs }: { dogs: Dog[]; logs: ItemLog[] }) {
     { title: "Water intake", rows: water },
   ].filter((group) => group.rows.some((row) => row.count > 0));
 
-  const pottyTimeOfDayRows = pottyTimeOfDay.filter((bucket) => bucket.count > 0);
+  const timeOfDayHasData = timeOfDay.some((bucket) => bucket.count > 0);
 
   if (dogs.length === 0) return null;
 
@@ -2684,7 +2700,7 @@ function DailyLogHistory({ dogs, logs }: { dogs: Dog[]; logs: ItemLog[] }) {
       <div className="section-heading">
         <div>
           <p className="eyebrow">Daily record</p>
-          <h2>Potty, food and water over time</h2>
+          <h2>Potty, food and water — daytime vs. overnight</h2>
         </div>
       </div>
       <div className="row" style={{ gap: 12, flexWrap: "wrap" }}>
@@ -2710,34 +2726,74 @@ function DailyLogHistory({ dogs, logs }: { dogs: Dog[]; logs: ItemLog[] }) {
         <p className="small">Nothing logged for this dog in the last {days} days.</p>
       ) : (
         <>
-          <div className="metric-grid">
-            <AppMetric
-              label="Between breaks"
-              value={intervals.averageMinutes === null ? "—" : formatDuration(intervals.averageMinutes)}
-              icon={Clock}
-            />
-            <AppMetric
-              label="Longest gap"
-              value={intervals.longestMinutes === null ? "—" : formatDuration(intervals.longestMinutes)}
-              icon={Clock}
-            />
-            <AppMetric
-              label="Days since accident"
-              value={accidents.daysSinceLast === null ? "None logged" : `${accidents.daysSinceLast}`}
-              icon={Check}
-            />
-            <AppMetric label="Best clean run" value={`${accidents.longestCleanStreak} days`} icon={Sparkles} />
-            <AppMetric
-              label="Water → potty"
-              value={waterToPotty.averageMinutes === null ? "—" : formatDuration(waterToPotty.averageMinutes)}
-              icon={Clock}
-            />
-            <AppMetric
-              label="Food → poop"
-              value={foodToPoop.averageMinutes === null ? "—" : formatDuration(foodToPoop.averageMinutes)}
-              icon={Clock}
-            />
+          <div className="daily-log-daynight">
+            <div className="daily-log-daynight-col">
+              <p className="eyebrow">
+                <Sun size={14} aria-hidden /> Daytime
+              </p>
+              <div className="metric-grid">
+                <AppMetric
+                  label="Between breaks"
+                  value={intervals.averageMinutes === null ? "—" : formatDuration(intervals.averageMinutes)}
+                  icon={Clock}
+                />
+                <AppMetric
+                  label="Longest gap"
+                  value={intervals.longestMinutes === null ? "—" : formatDuration(intervals.longestMinutes)}
+                  icon={Clock}
+                />
+                <AppMetric
+                  label="Water → potty"
+                  value={waterToPotty.averageMinutes === null ? "—" : formatDuration(waterToPotty.averageMinutes)}
+                  icon={Clock}
+                />
+                <AppMetric
+                  label="Food → poop"
+                  value={foodToPoop.averageMinutes === null ? "—" : formatDuration(foodToPoop.averageMinutes)}
+                  icon={Clock}
+                />
+              </div>
+            </div>
+            <div className="daily-log-daynight-col">
+              <p className="eyebrow">
+                <Moon size={14} aria-hidden /> Overnight
+              </p>
+              <div className="metric-grid">
+                <AppMetric
+                  label="Typical hold"
+                  value={overnight.averageMinutes === null ? "—" : formatDuration(overnight.averageMinutes)}
+                  icon={Clock}
+                />
+                <AppMetric
+                  label="Longest hold"
+                  value={overnight.longestMinutes === null ? "—" : formatDuration(overnight.longestMinutes)}
+                  icon={Clock}
+                />
+                <AppMetric
+                  label="Typical last water"
+                  value={lastWater.typicalMinutes === null ? "—" : formatMinutes(lastWater.typicalMinutes)}
+                  icon={Clock}
+                />
+                <AppMetric
+                  label="Typical last meal"
+                  value={lastMeal.typicalMinutes === null ? "—" : formatMinutes(lastMeal.typicalMinutes)}
+                  icon={Clock}
+                />
+              </div>
+              {overnight.averageMinutes !== null && (
+                <p className="small daily-log-hint">
+                  She's typically held it {formatDuration(overnight.averageMinutes)} overnight
+                  {overnight.shortestMinutes !== null && overnight.longestMinutes !== null
+                    ? ` (${formatDuration(overnight.shortestMinutes)}–${formatDuration(overnight.longestMinutes)} range)`
+                    : ""}
+                  {lastWater.typicalMinutes !== null
+                    ? ` — count back from wake-up time to see how late the last drink can safely be, starting from around ${formatMinutes(lastWater.typicalMinutes)}.`
+                    : "."}
+                </p>
+              )}
+            </div>
           </div>
+
           <div className="chart-row">
             <div>
               <p className="eyebrow">Average gap between breaks</p>
@@ -2751,40 +2807,51 @@ function DailyLogHistory({ dogs, logs }: { dogs: Dog[]; logs: ItemLog[] }) {
               <Sparkline values={accidents.byDay.map((day) => day.accidents)} />
             </div>
           </div>
-          {pottyTimeOfDayRows.length > 0 && (
-            <div>
-              <p className="eyebrow">Potty — time of day</p>
-              <div className="analytics-list">
-                {pottyTimeOfDayRows.map((bucket) => (
-                  <div key={bucket.label}>
-                    <span>
-                      {bucket.label} <span className="small">({bucket.count})</span>
-                    </span>
-                    <ProgressBar
-                      value={Math.round((bucket.count / Math.max(1, pottyTimeOfDayRows.reduce((sum, entry) => sum + entry.count, 0))) * 100)}
-                    />
+          <div className="metric-grid">
+            <AppMetric
+              label="Days since accident"
+              value={accidents.daysSinceLast === null ? "None logged" : `${accidents.daysSinceLast}`}
+              icon={Check}
+            />
+            <AppMetric label="Best clean run" value={`${accidents.longestCleanStreak} days`} icon={Sparkles} />
+          </div>
+
+          <div className="daily-log-section">
+            <div className="row between" style={{ flexWrap: "wrap", gap: 8 }}>
+              <p className="eyebrow">Time of day</p>
+              <div className="subtabs time-of-day-kinds" role="group" aria-label="Which kind of log">
+                {(["potty", "water", "food"] as const).map((kind) => (
+                  <button
+                    key={kind}
+                    type="button"
+                    className={timeOfDayKind === kind ? "active" : ""}
+                    onClick={() => setTimeOfDayKind(kind)}
+                  >
+                    {kind === "potty" ? "Potty" : kind === "water" ? "Water" : "Food"}
+                  </button>
+                ))}
+              </div>
+            </div>
+            {timeOfDayHasData ? (
+              <TimeOfDayChart buckets={timeOfDay} />
+            ) : (
+              <p className="small">Nothing logged for {timeOfDayKind} in this range yet.</p>
+            )}
+          </div>
+
+          {distributions.length > 0 && (
+            <div className="daily-log-section">
+              <p className="eyebrow">Distributions</p>
+              <div className="distribution-grid">
+                {distributions.map((group) => (
+                  <div key={group.title}>
+                    <p className="small">{group.title}</p>
+                    <DonutChart rows={group.rows} />
                   </div>
                 ))}
               </div>
             </div>
           )}
-          {distributions.map((group) => (
-            <div key={group.title}>
-              <p className="eyebrow">{group.title}</p>
-              <div className="analytics-list">
-                {group.rows.map((row) => (
-                  <div key={row.value}>
-                    <span>
-                      {row.label} <span className="small">({row.count})</span>
-                    </span>
-                    <ProgressBar
-                      value={Math.round((row.count / Math.max(1, group.rows.reduce((sum, entry) => sum + entry.count, 0))) * 100)}
-                    />
-                  </div>
-                ))}
-              </div>
-            </div>
-          ))}
           {nap.totalNaps > 0 && (
             <div className="daily-log-sleep">
               <p className="eyebrow">

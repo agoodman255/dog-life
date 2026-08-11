@@ -28,6 +28,7 @@ import {
   ALONE_TIME_TRAINING_ID,
   buildDefaultChecklist,
   emptyLogValues,
+  formatDate,
   formatMinutes,
   groupChecklistByDog,
   itemDurationMinutes,
@@ -896,6 +897,13 @@ export function QuickLogForm({
   const [happenedClock, setHappenedClock] = useState(() =>
     isoToZonedParts(editingLog?.happenedAt ?? editingLog?.loggedAt ?? new Date().toISOString(), timezone).time,
   );
+  // Same idea, for the date half. `date` (the prop) is just today's key everywhere
+  // this form is opened from — without its own field a forgotten 11pm entry could
+  // only ever be logged onto today, leaving it unpaired with whatever it belonged
+  // with (a "down" with no matching "wake", a break with no meal it followed).
+  const [happenedDate, setHappenedDate] = useState(() =>
+    editingLog ? isoToZonedParts(editingLog.happenedAt ?? editingLog.loggedAt, timezone).date : date,
+  );
   // Which scheduled slot this entry says happened. `undefined` = not answered yet,
   // `null` = explicitly unscheduled. Never inferred silently: the app proposes and the
   // person confirms, because with breaks every couple of hours something is always
@@ -1027,7 +1035,7 @@ export function QuickLogForm({
     ? []
     : scheduledSlotCandidates(
         kind,
-        date,
+        happenedDate,
         (clockHours || 0) * 60 + (clockMinutes || 0),
         dogIds,
         items.items,
@@ -1126,7 +1134,7 @@ export function QuickLogForm({
     // since the expectation stays open and can be attached from the timeline later.
     const itemId = attachTo?.itemId ?? slotChoice ?? undefined;
     const occurrenceDate = attachTo?.occurrenceDate ?? chosenSlot?.occurrenceDate ?? (slotChoice ? editingLog?.occurrenceDate : undefined);
-    const happenedAt = zonedTimeToUtcIso(date, happenedClock, timezone);
+    const happenedAt = zonedTimeToUtcIso(happenedDate, happenedClock, timezone);
     const milestoneId = kind === "training" && !isAloneTime ? trainingType : undefined;
     const completedStepTitles = kind === "training" && !isAloneTime ? stepTitles : [];
 
@@ -1136,7 +1144,7 @@ export function QuickLogForm({
         const dogVisibleFields = spec.fields.filter((field) => quickLogFieldVisible(field, entry.selections));
         return {
           kind,
-          date,
+          date: happenedDate,
           itemId,
           occurrenceDate,
           happenedAt,
@@ -1164,7 +1172,7 @@ export function QuickLogForm({
     if (kind === "training" && !isAloneTime && validAdditionalTraining.length > 0) {
       const primaryEntry: QuickLogInput = {
         kind,
-        date,
+        date: happenedDate,
         itemId,
         occurrenceDate,
         happenedAt,
@@ -1181,7 +1189,7 @@ export function QuickLogForm({
         const entryMilestoneTitle = milestones.items.find((item) => item.id === entry.trainingType)?.title ?? entry.trainingType;
         return {
           kind,
-          date,
+          date: happenedDate,
           happenedAt,
           dogIds,
           values: buildValues(entry.selections, entryVisibleFields, entryMilestoneTitle),
@@ -1201,7 +1209,7 @@ export function QuickLogForm({
 
     const input = {
       kind,
-      date,
+      date: happenedDate,
       itemId,
       occurrenceDate,
       happenedAt,
@@ -1401,13 +1409,25 @@ export function QuickLogForm({
 
       <div className="form-field">
         When did it happen?
-        <input
-          className="quick-log-time"
-          type="time"
-          value={happenedClock}
-          onChange={(event) => setHappenedClock(event.target.value)}
-          aria-label="When did it happen?"
-        />
+        <div className="quick-log-when-row">
+          <input
+            className="quick-log-date"
+            type="date"
+            value={happenedDate}
+            onChange={(event) => setHappenedDate(event.target.value)}
+            aria-label="Which day"
+          />
+          <input
+            className="quick-log-time"
+            type="time"
+            value={happenedClock}
+            onChange={(event) => setHappenedClock(event.target.value)}
+            aria-label="What time"
+          />
+        </div>
+        {happenedDate !== date && (
+          <small className="quick-log-backdated">Logging for {formatDate(happenedDate)}, not today.</small>
+        )}
       </div>
 
       {kind === "training" ? (
@@ -2964,6 +2984,102 @@ export function Sparkline({ values, width = 220, height = 56 }: { values: number
   return (
     <svg width={width} height={height} viewBox={`0 0 ${width} ${height}`} role="img" aria-label={`Trend across ${values.length} points`}>
       <polyline points={points} fill="none" stroke="var(--teal)" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
+const CHART_COLORS = ["var(--green)", "var(--teal)", "var(--gold)", "var(--coral)", "var(--blue)", "var(--muted)"];
+
+/** A distribution as a ring instead of a stack of bars — the same information a
+ * `ProgressBar` list gives, in a fraction of the vertical space once there are four
+ * or five options to show (stool consistency, urine colour, appetite...). Same
+ * hand-rolled-SVG, CSS-variable-color approach every other chart here uses. */
+export function DonutChart({ rows, size = 96, thickness = 15 }: { rows: { label: string; count: number }[]; size?: number; thickness?: number }) {
+  const total = rows.reduce((sum, row) => sum + row.count, 0);
+  const radius = (size - thickness) / 2;
+  const circumference = 2 * Math.PI * radius;
+  let drawn = 0;
+  const present = rows.filter((row) => row.count > 0);
+  return (
+    <div className="donut-chart">
+      <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} role="img" aria-label={present.map((row) => `${row.label}: ${row.count}`).join(", ")}>
+        <g transform={`rotate(-90 ${size / 2} ${size / 2})`}>
+          {total === 0 ? (
+            <circle cx={size / 2} cy={size / 2} r={radius} fill="none" stroke="var(--line)" strokeWidth={thickness} />
+          ) : (
+            present.map((row, index) => {
+              const dash = (row.count / total) * circumference;
+              const el = (
+                <circle
+                  key={row.label}
+                  cx={size / 2}
+                  cy={size / 2}
+                  r={radius}
+                  fill="none"
+                  stroke={CHART_COLORS[index % CHART_COLORS.length]}
+                  strokeWidth={thickness}
+                  strokeDasharray={`${dash} ${circumference - dash}`}
+                  strokeDashoffset={-drawn}
+                  strokeLinecap={present.length > 1 ? "butt" : "round"}
+                />
+              );
+              drawn += dash;
+              return el;
+            })
+          )}
+        </g>
+        <text x={size / 2} y={size / 2} textAnchor="middle" dominantBaseline="middle" fontSize={size * 0.16} fill="var(--ink)">
+          {total || ""}
+        </text>
+      </svg>
+      <ul className="donut-legend">
+        {present.map((row, index) => (
+          <li key={row.label}>
+            <span className="donut-swatch" style={{ background: CHART_COLORS[index % CHART_COLORS.length] }} aria-hidden />
+            {row.label} <span className="small">({row.count})</span>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+/** A count per time-of-day bucket as vertical bars on a shared baseline — the same
+ * `timeOfDayHistogram` data the old horizontal-bar list showed, laid out so the
+ * shape across the day (morning cluster vs. evening cluster) reads in one glance
+ * instead of requiring a top-to-bottom comparison of six separate bar lengths. */
+export function TimeOfDayChart({
+  buckets,
+  width = 300,
+  height = 100,
+}: {
+  buckets: { label: string; count: number }[];
+  width?: number;
+  height?: number;
+}) {
+  const max = Math.max(...buckets.map((bucket) => bucket.count), 1);
+  const barWidth = width / buckets.length;
+  const axisY = height - 16;
+  return (
+    <svg width={width} height={height} viewBox={`0 0 ${width} ${height}`} role="img" aria-label={buckets.map((bucket) => `${bucket.label}: ${bucket.count}`).join(", ")}>
+      <line x1={0} y1={axisY} x2={width} y2={axisY} stroke="var(--line)" />
+      {buckets.map((bucket, index) => {
+        const barHeight = bucket.count === 0 ? 0 : Math.max(3, (bucket.count / max) * (axisY - 14));
+        const x = index * barWidth;
+        return (
+          <g key={bucket.label}>
+            {bucket.count > 0 && (
+              <text x={x + barWidth / 2} y={axisY - barHeight - 4} textAnchor="middle" fontSize={9} fill="var(--muted)">
+                {bucket.count}
+              </text>
+            )}
+            <rect x={x + barWidth * 0.18} y={axisY - barHeight} width={barWidth * 0.64} height={barHeight} rx={3} fill="var(--teal)" />
+            <text x={x + barWidth / 2} y={height - 3} textAnchor="middle" fontSize={8} fill="var(--muted)">
+              {bucket.label}
+            </text>
+          </g>
+        );
+      })}
     </svg>
   );
 }
