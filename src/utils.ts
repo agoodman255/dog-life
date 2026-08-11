@@ -1987,6 +1987,7 @@ export function computeNotifications(
   milestones: Milestone[],
   dogs: Pick<Dog, "id" | "name">[],
   aloneTimeLogs: AloneTimeLog[],
+  logs: Pick<ItemLog, "itemId">[] = [],
 ): NotificationItem[] {
   const notifications: NotificationItem[] = [];
   const now = new Date();
@@ -1994,6 +1995,12 @@ export function computeNotifications(
   // returns tomorrow. The old check was item-wide and never came back once completed.
   const todayKey = toDateKey(now);
   const completedItemIds = completedIdsOn(occurrences, todayKey);
+  // Health-record items (`requiresCompletion: false` — a vet visit, a dose given) have
+  // no start/finish lifecycle to close, so a fixed past `date` used to nag forever with
+  // no way to address it short of editing the date or deleting the item. Logging it *is*
+  // the record for this kind of item everywhere else in the app (see item 16/18) — so a
+  // logged health item stops nagging the same way a completed task does.
+  const loggedItemIds = new Set(logs.map((log) => log.itemId).filter((id): id is string => !!id));
 
   items.forEach((item) => {
     if (!item.requiresCompletion) return;
@@ -2015,6 +2022,7 @@ export function computeNotifications(
 
   items.forEach((item) => {
     if (!isHealthItem(item) || !item.date) return;
+    if (loggedItemIds.has(item.id)) return;
     const itemDate = parseLocalDate(item.date);
     const daysAway = Math.ceil((itemDate.getTime() - now.getTime()) / (1000 * 60 * 60 * 24));
     if (daysAway < 0) {

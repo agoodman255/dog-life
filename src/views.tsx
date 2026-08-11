@@ -146,7 +146,7 @@ import {
 } from "./utils";
 
 export function NotificationBell() {
-  const { items, itemOccurrences, milestones, aloneTimeLogs, dogs } = useStore();
+  const { items, itemOccurrences, milestones, aloneTimeLogs, dogs, itemLogs } = useStore();
   const { navigate } = useNavigation();
   const [open, setOpen] = useState(false);
   const [panelPos, setPanelPos] = useState<{ top: number; right: number } | null>(null);
@@ -156,7 +156,14 @@ export function NotificationBell() {
   const [detailTask, setDetailTask] = useState<Item | null>(null);
   const [detailDate, setDetailDate] = useState("");
   const buttonRef = useRef<HTMLButtonElement>(null);
-  const notifications = computeNotifications(items.items, itemOccurrences.items, milestones.items, dogs.items, aloneTimeLogs.items);
+  const notifications = computeNotifications(
+    items.items,
+    itemOccurrences.items,
+    milestones.items,
+    dogs.items,
+    aloneTimeLogs.items,
+    itemLogs.items,
+  );
 
   function toggleOpen() {
     if (!open && buttonRef.current) {
