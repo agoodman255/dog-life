@@ -139,19 +139,23 @@ function useSupabaseCollection<T extends { id: string }>(table: string, mapper: 
     if (!supabase) return;
     let active = true;
 
-    supabase
-      .from(table)
-      .select("*")
-      .then(({ data, error }) => {
-        if (!active) return;
-        if (error) {
-          console.error(`Failed to load ${table}:`, error.message);
+    function fetchAll() {
+      supabase!
+        .from(table)
+        .select("*")
+        .then(({ data, error }) => {
+          if (!active) return;
+          if (error) {
+            console.error(`Failed to load ${table}:`, error.message);
+            setLoaded(true);
+            return;
+          }
+          setItems((data ?? []).map(mapper.fromRow));
           setLoaded(true);
-          return;
-        }
-        setItems((data ?? []).map(mapper.fromRow));
-        setLoaded(true);
-      });
+        });
+    }
+
+    fetchAll();
 
     const channel = supabase
       .channel(`public:${table}`)
@@ -168,9 +172,24 @@ function useSupabaseCollection<T extends { id: string }>(table: string, mapper: 
       })
       .subscribe();
 
+    // Mobile Safari (and other browsers) suspend background tabs and their
+    // websockets. The realtime channel above can die silently while the tab
+    // is backgrounded, leaving stale data on screen with no error to react
+    // to. Re-fetch whenever the tab regains focus or the network comes back
+    // so the view self-heals instead of requiring a manual reload.
+    function onFocusOrOnline() {
+      if (document.visibilityState === "visible") fetchAll();
+    }
+    document.addEventListener("visibilitychange", onFocusOrOnline);
+    window.addEventListener("online", fetchAll);
+    window.addEventListener("focus", onFocusOrOnline);
+
     return () => {
       active = false;
       supabase.removeChannel(channel);
+      document.removeEventListener("visibilitychange", onFocusOrOnline);
+      window.removeEventListener("online", fetchAll);
+      window.removeEventListener("focus", onFocusOrOnline);
     };
   }, [table]);
 
