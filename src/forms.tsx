@@ -782,18 +782,13 @@ const itemSchema = z
     if (values.kind === "recurring" && !values.startDate) {
       ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["startDate"], message: "Start date is required for recurring items" });
     }
-    // Only enforce the 2-of-3 time rule once the user has actually engaged with
-    // times. A health record ("Mara weighed 14 lbs") legitimately has no clock time
-    // at all — the old form demanded one anyway, which is part of why logging
-    // something after the fact felt like fighting the UI.
-    const timeFields = [values.startTime, values.endTime, values.durationHours > 0].filter(Boolean).length;
-    if (timeFields === 1) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ["startTime"],
-        message: "Fill in at least 2 of start time, end time, duration — or leave all three blank",
-      });
-    }
+    // Time fields are all independently optional in the data model — start time
+    // alone ("Dinner at 7pm", end/duration unknown) is completely valid, and so is
+    // leaving all three blank (a health record has no clock time at all). This used
+    // to require 2-of-3 or none, which meant the single most common way to create an
+    // event — just a start time — silently failed to save. handleTimeBlur still
+    // fills in the third field for free when two are already known; nothing more is
+    // required here.
     // Exempt for categories Quick log covers: a potty break or a meal gets completed by
     // logging what happened, and demanding a hand-typed checklist first is what produced
     // the Peed/Pooped/Treats duplication of the potty spec in the first place.
