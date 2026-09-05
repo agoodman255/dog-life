@@ -149,9 +149,20 @@ function useSupabaseCollection<T extends { id: string }>(table: string, mapper: 
       // first forces the client to refresh an expired token (it checks expiry
       // and does this itself) before the query goes out, so the query carries a
       // valid token instead of a stale one.
-      const { data: sessionData } = await supabase!.auth.getSession();
+      //
+      // supabase-js also serializes this refresh behind a cross-tab lock, and
+      // that lock can get stuck (a previous tab that didn't close cleanly, some
+      // private-browsing/PWA storage quirks) and never release — which would
+      // make this await hang forever, permanently blocking the query below and
+      // making the view look wiped for good instead of just stale. That failure
+      // mode is worse than the one being guarded against, so it's capped: past
+      // 3s, give up waiting and just run the query with whatever token exists.
+      const session = await Promise.race([
+        supabase!.auth.getSession().then((result) => result.data.session),
+        new Promise<"timeout">((resolve) => setTimeout(() => resolve("timeout"), 3000)),
+      ]).catch(() => null);
       if (!active) return;
-      if (!sessionData.session) {
+      if (session === null) {
         // Still no valid session after trying to refresh — refuse to trust an
         // empty result here. Overwriting real on-screen data with [] because of
         // an auth hiccup is exactly the "all my logs are gone" bug this guards
@@ -160,6 +171,9 @@ function useSupabaseCollection<T extends { id: string }>(table: string, mapper: 
         setLoaded(true);
         return;
       }
+      // session === "timeout" falls through to the query below rather than
+      // blocking on it — same as the pre-fix behavior, just with the refresh
+      // given its best shot first.
 
       supabase!
         .from(table)
