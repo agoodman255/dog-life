@@ -175,19 +175,41 @@ function useSupabaseCollection<T extends { id: string }>(table: string, mapper: 
       // blocking on it — same as the pre-fix behavior, just with the refresh
       // given its best shot first.
 
-      supabase!
-        .from(table)
-        .select("*")
-        .then(({ data, error }) => {
-          if (!active) return;
-          if (error) {
-            console.error(`Failed to load ${table}:`, error.message);
-            setLoaded(true);
-            return;
-          }
-          setItems((data ?? []).map(mapper.fromRow));
+      // PostgREST caps any single response at its configured max-rows (1000 by
+      // default) — a plain `select("*")` with no range silently comes back
+      // truncated once a table crosses that line, no error, and with no
+      // `.order()` there's no guarantee it's the *oldest* rows that get cut.
+      // item_logs is the one table here that actually grows without bound
+      // (every potty/food/water/nap entry, forever), so it's the one that hit
+      // this: once it passed 1000 rows, fetches started silently dropping
+      // whichever rows fell outside that window — which looked exactly like
+      // "today's logs vanished" despite the data being safely in Postgres the
+      // whole time. Page through in chunks of 1000, ordered by the primary
+      // key for a stable cursor, until a page comes back short of what was
+      // asked for (a page that's not full — including empty — means there's
+      // nothing left to fetch after it).
+      const pageSize = 1000;
+      const rows: any[] = [];
+      let offset = 0;
+      while (true) {
+        const { data, error } = await supabase!
+          .from(table)
+          .select("*")
+          .order("id", { ascending: true })
+          .range(offset, offset + pageSize - 1);
+        if (!active) return;
+        if (error) {
+          console.error(`Failed to load ${table}:`, error.message);
           setLoaded(true);
-        });
+          return;
+        }
+        const page = data ?? [];
+        rows.push(...page);
+        if (page.length < pageSize) break;
+        offset += page.length;
+      }
+      setItems(rows.map(mapper.fromRow));
+      setLoaded(true);
     }
 
     fetchAll();
