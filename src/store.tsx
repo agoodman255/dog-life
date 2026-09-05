@@ -139,7 +139,28 @@ function useSupabaseCollection<T extends { id: string }>(table: string, mapper: 
     if (!supabase) return;
     let active = true;
 
-    function fetchAll() {
+    async function fetchAll() {
+      // Every table's RLS policy is "to authenticated using (true)" — if the
+      // request's access token has expired, Postgres doesn't error, it just
+      // evaluates the caller as unauthenticated and silently returns zero rows.
+      // A tab that's been closed or backgrounded for a while has an expired
+      // token and a dead auto-refresh timer, so the very first fetch after it
+      // wakes up can race ahead of any refresh. Explicitly awaiting getSession()
+      // first forces the client to refresh an expired token (it checks expiry
+      // and does this itself) before the query goes out, so the query carries a
+      // valid token instead of a stale one.
+      const { data: sessionData } = await supabase!.auth.getSession();
+      if (!active) return;
+      if (!sessionData.session) {
+        // Still no valid session after trying to refresh — refuse to trust an
+        // empty result here. Overwriting real on-screen data with [] because of
+        // an auth hiccup is exactly the "all my logs are gone" bug this guards
+        // against; better to leave stale-but-present data up than to erase it.
+        console.warn(`Skipping ${table} refresh: no valid session`);
+        setLoaded(true);
+        return;
+      }
+
       supabase!
         .from(table)
         .select("*")
@@ -156,6 +177,14 @@ function useSupabaseCollection<T extends { id: string }>(table: string, mapper: 
     }
 
     fetchAll();
+
+    // Self-heal if the token finishes refreshing (or the user signs back in)
+    // shortly after a fetch above had to skip itself for lack of a session.
+    const {
+      data: { subscription: authSubscription },
+    } = supabase.auth.onAuthStateChange((event) => {
+      if (event === "TOKEN_REFRESHED" || event === "SIGNED_IN") fetchAll();
+    });
 
     const channel = supabase
       .channel(`public:${table}`)
@@ -187,6 +216,7 @@ function useSupabaseCollection<T extends { id: string }>(table: string, mapper: 
     return () => {
       active = false;
       supabase.removeChannel(channel);
+      authSubscription.unsubscribe();
       document.removeEventListener("visibilitychange", onFocusOrOnline);
       window.removeEventListener("online", fetchAll);
       window.removeEventListener("focus", onFocusOrOnline);
